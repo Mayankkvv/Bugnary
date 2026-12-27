@@ -158,9 +158,11 @@ test.each([
 test('trace failure can be retried without submitting again', async () => {
   queued();
   await submit();
-  reply({}, 500);
+  const pending = Promise.withResolvers();
+  fetch.mockReturnValueOnce(pending.promise);
   emit('done');
   expect(screen.getByText('Loading trace…')).toBeTruthy();
+  await act(async () => pending.resolve(response({}, 500)));
   await screen.findByRole('alert');
   reply({}, 404);
   click('Retry');
@@ -274,4 +276,57 @@ test('a later chunk failure hides partial results and retry does not duplicate e
   expect((await screen.findByRole('slider')).max).toBe('3');
   click('Last');
   expect(detail('Step')).toBe('3');
+});
+
+test('clicking a scalar uses its last write and slice rows jump without changing the root', async () => {
+  const sum = { frame: 1, type: 'write', target: 'sum', declaration: 1, line: 1 };
+  const slider = await showTrace([
+    { ...sum, step: 1, value: 0 },
+    { ...sum, step: 2, declaration: 2, line: 2, value: 90 },
+    { step: 3, type: 'branch', line: 2, target: 'sum < 2', value: true },
+    { ...sum, step: 4, line: 3, value: 1 },
+    { ...sum, step: 5, value: 2 },
+  ]);
+  fill('Trace event', '4');
+  reply({ steps: [1, 3, 4], edges: [
+    { from: 1, to: 3, kind: 'data' }, { from: 3, to: 4, kind: 'condition' },
+  ], truncated: false, missing: [] });
+  click(/Explain sum at line 1/);
+  await screen.findByText('Selected write');
+  expect(fetch.mock.calls.at(-1)[0]).toBe('/api/sessions/one/slice?step=4');
+  expect(fetch.mock.calls.at(-1)[1].headers.Authorization).toBe('Bearer test');
+  expect(screen.getByText(/data/).textContent).toContain('Step 3');
+  expect(screen.getByText(/condition/).textContent).toContain('Step 4');
+  click(/Step 3 Line 2/);
+  expect(slider.value).toBe('3');
+  expect(currentLine()).toBe('// <img src=x>');
+  expect(screen.getByText(/at step 4/)).toBeTruthy();
+  reply({ steps: [2], edges: [], truncated: false, missing: [] });
+  click(/Explain sum at line 2/);
+  await screen.findByText('Selected write');
+  expect(fetch.mock.calls.at(-1)[0]).toBe('/api/sessions/one/slice?step=2');
+});
+
+test('array selection respects the index, missing writes, partial slices and retries', async () => {
+  const item = { frame: 1, declaration: 2, line: 1, type: 'write', target: 'a[0]', index: 0 };
+  await showTrace([
+    { ...item, step: 1, value: 2, kind: 'array', size: 2 },
+    { ...item, step: 2, value: 3 },
+    { ...item, step: 3, target: 'a[1]', index: 1, value: 7 },
+  ]);
+  const calls = fetch.mock.calls.length;
+  click(/Explain a\[1\]/);
+  expect(screen.getByText(/No write recorded/)).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(calls);
+  click('Last');
+  reply({}, 500);
+  click(/Explain a\[0\]/);
+  await screen.findByText(/Could not load dependencies/);
+  reply({ steps: [2], edges: [], truncated: true, missing: [{ from: null, to: 2, kind: 'data' }] });
+  click('Retry');
+  await screen.findByText(/Slice truncated/);
+  expect(screen.getByText(/Missing dependencies for step 2/)).toBeTruthy();
+  expect(fetch.mock.calls.at(-1)[0]).toBe('/api/sessions/one/slice?step=2');
+  click('Close dependencies');
+  expect(screen.queryByRole('region', { name: 'Dependency slice' })).toBeNull();
 });

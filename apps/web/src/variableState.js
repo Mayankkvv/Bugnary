@@ -23,12 +23,13 @@ export function variableState(events, index) {
       }
       variables.set(key, {
         key, name: e.target.split('[')[0], line: e.line, size: e.size, kind: e.kind,
-        values: new Map(), reads: new Set(), writes: new Set(),
+        values: new Map(), lastWrites: new Map(), reads: new Set(), writes: new Set(),
       });
     }
     const variable = variables.get(key);
     if (e.type === 'write') {
       variable.values.set(e.index, e.value);
+      variable.lastWrites.set(e.index, e.step);
       if (i === index) variable.writes.add(e.index);
     }
   }

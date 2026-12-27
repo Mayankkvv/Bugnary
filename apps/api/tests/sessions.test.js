@@ -6,7 +6,7 @@ import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { createApp } from '../src/app.js';
-import { Session } from '@bugnary/shared/models';
+import { Session, TraceChunk } from '@bugnary/shared/models';
 import { User } from '../src/models/User.js';
 import { createSessionQueue, LOCAL_REDIS_URL } from '../src/queues/sessions.js';
 import { CREATE_LIMIT } from '../src/routes/sessions.js';
@@ -152,4 +152,30 @@ test('a rejected queue add records a generic error without backend details', asy
 test('both endpoints require a token', async () => {
   await api.post('/api/sessions').send(submission).expect(401);
   await api.get('/api/sessions/' + new mongoose.Types.ObjectId()).expect(401);
+});
+
+test('slice validates a positive step, owner and published generation across chunk boundaries', async () => {
+  const session = await Session.create({ ...submission, userId: owner.id, status: 'runtime_error' });
+  const data = { sessionId: session.id, generation: 0 };
+  await TraceChunk.create([
+    { ...data, index: 0, events: [{ step: 1, type: 'write' },
+      { step: 250, type: 'branch', reads: [{ fromStep: 1 }] }] },
+    { ...data, index: 1, events: [{ step: 251, type: 'write', controlledBy: 250,
+      reads: [{ fromStep: 1 }, { fromStep: 2 }] }] },
+    { ...data, generation: 1, index: 2, events: [{ step: 501, type: 'write' }] },
+  ]);
+  const path = '/api/sessions/' + session.id + '/slice';
+  const get = query => api.get(path + query).set('Authorization', owner.auth);
+  await api.get(path + '?step=251').expect(401);
+  await api.get(path + '?step=251').set('Authorization', other.auth).expect(404);
+  for (const query of ['', '?step=0', '?step=-2', '?step=1.5', '?step=20001', '?step=1&step=2', '?step=1&userId=x'])
+    await get(query).expect(400);
+  await get('?step=501').expect(404);
+  await get('?step=250').expect(404);
+  const { body } = await get('?step=251').expect(200);
+  expect(body.steps).toEqual([1, 250, 251]);
+  expect(body.missing).toEqual([{ from: 2, to: 251, kind: 'data' }]);
+  expect(body.truncated).toBe(false);
+  await Session.updateOne({ _id: session.id }, { status: 'running' });
+  await get('?step=251').expect(404);
 });

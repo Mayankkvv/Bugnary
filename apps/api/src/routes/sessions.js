@@ -1,12 +1,20 @@
 import { json, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { createSessionSchema, sessionIdSchema, traceQuerySchema } from '@bugnary/shared';
+import { CHUNK_SIZE, createSessionSchema, sessionIdSchema, sliceQuerySchema, traceQuerySchema } from '@bugnary/shared';
+import { backwardSlice, sliceLimits } from '../services/backwardSlice.js';
 import { requireAuth } from '../middleware/auth.js';
 import { Session, TraceChunk } from '@bugnary/shared/models';
 
 export const CREATE_LIMIT = 10;
 
+function ownedTrace(id, userId) {
+  return Session.findOne({
+    _id: id, userId, status: { $in: ['done', 'runtime_error'] },
+  }).select('_id __v').lean();
+}
+
 export function sessionsRouter(secret, enqueue, notify) {
+  const limits = sliceLimits(process.env);
   const router = Router();
   router.use(requireAuth(secret));
   const limit = rateLimit({
@@ -54,9 +62,7 @@ export function sessionsRouter(secret, enqueue, notify) {
     const id = sessionIdSchema.safeParse(req.params.id);
     const query = traceQuerySchema.safeParse(req.query);
     if (!id.success || !query.success) return res.status(400).json({ error: 'Invalid trace request' });
-    const owner = await Session.findOne({
-      _id: id.data, userId: req.user._id, status: { $in: ['done', 'runtime_error'] },
-    }).select('_id __v').lean();
+    const owner = await ownedTrace(id.data, req.user._id);
     if (owner) {
       const chunk = await TraceChunk.findOne({
         sessionId: owner._id, generation: owner.__v, index: query.data.chunk,
@@ -65,6 +71,30 @@ export function sessionsRouter(secret, enqueue, notify) {
       if (chunk) return res.json(chunk);
     }
     res.status(404).json({ error: 'Trace not found' });
+  });
+
+  router.get('/:id/slice', async (req, res) => {
+    const id = sessionIdSchema.safeParse(req.params.id);
+    const query = sliceQuerySchema.safeParse(req.query);
+    if (!id.success || !query.success) return res.status(400).json({ error: 'Invalid slice request' });
+    const owner = await ownedTrace(id.data, req.user._id);
+    if (!owner) return res.status(404).json({ error: 'Slice not found' });
+
+    // Load only referenced chunks from the published attempt, once per request.
+    const chunks = new Map();
+    async function getEvent(step) {
+      const index = Math.floor((step - 1) / CHUNK_SIZE);
+      if (!chunks.has(index)) {
+        const chunk = await TraceChunk.findOne({
+          sessionId: owner._id, generation: owner.__v, index,
+        }).select('events.step events.type events.reads.fromStep events.controlledBy').lean();
+        chunks.set(index, new Map((chunk?.events ?? []).map(event => [event.step, event])));
+      }
+      return chunks.get(index).get(step);
+    }
+    const result = await backwardSlice(getEvent, query.data.step, limits);
+    if (!result) return res.status(404).json({ error: 'Slice not found' });
+    res.json(result);
   });
 
   return router;

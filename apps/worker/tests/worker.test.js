@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import request from 'supertest';
@@ -60,19 +61,19 @@ function get(id, suffix = '', token = owner) {
   return api.get('/api/sessions/' + id + suffix).set('Authorization', token);
 }
 
-async function submit(source, input = '') {
-  const { body } = await api.post('/api/sessions').set('Authorization', owner)
+async function submit(source, input = '', token = owner) {
+  const { body } = await api.post('/api/sessions').set('Authorization', token)
     .send({ site: 'web', code: source, input }).expect(201);
   expect(body.status).toBe('queued');
   return body.id;
 }
 
-async function finish(id, status) {
+async function finish(id, status, token = owner) {
   const job = await producer.queue.getJob(id);
   await vi.waitFor(async () => {
     expect(await job.getState()).toBe(status === 'failed' ? 'failed' : 'completed');
   }, { timeout: 65000, interval: 150 });
-  const res = await get(id).expect(200);
+  const res = await get(id, '', token).expect(200);
   expect(res.body.status).toBe(status);
   if (status !== 'done') {
     expect(res.body.error.length).toBeGreaterThan(0);
@@ -80,6 +81,28 @@ async function finish(id, status) {
   }
   return res.body;
 }
+
+test.each([
+  ['wrong_initial', [1, 2, 3, 5, 7], 8],
+  ['off_by_one', [1, 3, 4, 5, 7], 2],
+])('slice reaches the cause in the sandboxed %s program', async (sample, steps, sum) => {
+  const code = await readFile(new URL('../../../tests/bugs/' + sample + '.cpp', import.meta.url), 'utf8');
+  const id = await submit(code, '', other);
+  await finish(id, 'done', other);
+  const { body } = await get(id, '/slice?step=7', other).expect(200);
+  expect(body).toMatchObject({ steps, missing: [], truncated: false });
+  const { events } = (await get(id, '/trace', other).expect(200)).body;
+  expect(events[6]).toMatchObject({ target: 'sum', value: sum });
+  if (sample === 'off_by_one') {
+    expect(events[4]).toMatchObject({ type: 'branch', target: 'i < 1', value: true });
+    expect(body.edges).toContainEqual({ from: 5, to: 7, kind: 'condition' });
+    expect(body.edges).toContainEqual({ from: 4, to: 5, kind: 'data' });
+  } else {
+    expect(events[2]).toMatchObject({ target: 'sum', value: 1 });
+    expect(body.edges).toContainEqual({ from: 3, to: 5, kind: 'data' });
+    expect(body.edges).toContainEqual({ from: 5, to: 7, kind: 'data' });
+  }
+}, 70000);
 
 function client(token, userId) {
   return io(url, { auth: { token, userId }, reconnection: false, autoConnect: false });

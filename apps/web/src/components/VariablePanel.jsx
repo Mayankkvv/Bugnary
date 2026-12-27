@@ -1,7 +1,7 @@
 import { variableState } from '../variableState.js';
 import ArrayView, { Value } from './ArrayView.jsx';
 
-export default function VariablePanel({ events, index }) {
+export default function VariablePanel({ events, index, inspect }) {
   const { variables, incomplete } = variableState(events, index);
   return <section className="variables" aria-label="Variables">
     <div className="variable-title">
@@ -9,6 +9,7 @@ export default function VariablePanel({ events, index }) {
       <span data-access="Read">Read</span>
       <span data-access="Written">Written</span>
     </div>
+    {variables.length > 0 && <p>Select a value to see what produced it.</p>}
     {incomplete && <p>Some declaration details are missing. Run the code again with the updated tracer.</p>}
     {!variables.length && !incomplete && <p>No variables recorded yet.</p>}
     {variables.map(variable => {
@@ -17,9 +18,9 @@ export default function VariablePanel({ events, index }) {
         <div className="variable-name">
           <code>{variable.name}</code>
           <small title="Frame : declaration">Line {variable.line} · {variable.key}</small>
-          {sequence ? <small>{variable.kind} [{variable.size}]</small> : <Value variable={variable} />}
+          {sequence ? <small>{variable.kind} [{variable.size}]</small> : <Value variable={variable} inspect={inspect} />}
         </div>
-        {sequence && <ArrayView key={index} variable={variable} />}
+        {sequence && <ArrayView key={index} variable={variable} inspect={inspect} />}
       </div>;
     })}
   </section>;

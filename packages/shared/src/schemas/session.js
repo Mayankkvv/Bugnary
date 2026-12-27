@@ -24,6 +24,9 @@ export const createSessionSchema = z.strictObject({
 });
 
 export const sessionIdSchema = z.string().regex(/^[a-f\d]{24}$/i);
+export const sliceQuerySchema = z.strictObject({
+  step: z.string().regex(/^[1-9]\d{0,4}$/).transform(Number).pipe(z.number().max(20000)),
+});
 export const traceQuerySchema = z.strictObject({
   chunk: z.string().regex(/^(0|[1-9]\d{0,8})$/).default('0').transform(Number),
 });

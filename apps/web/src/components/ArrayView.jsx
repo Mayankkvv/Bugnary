@@ -1,20 +1,24 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
-export function Value({ variable, index }) {
+export function Value({ variable, index, inspect }) {
   const read = variable.reads.has(index);
   const written = variable.writes.has(index);
   const label = read && written ? 'Read and written' : read ? 'Read' : written ? 'Written' : undefined;
-  return <span className="cell-value" data-access={label} title={label}>
+  const target = variable.name + (index == null ? '' : '[' + index + ']');
+  const step = variable.lastWrites.get(index);
+  return <button type="button" className="cell-value" data-access={label} title={label}
+    aria-label={'Explain ' + target + ' at line ' + variable.line + ', value ' + (variable.values.get(index) ?? '?')}
+    onClick={() => inspect({ target, step })}>
     {String(variable.values.get(index) ?? '?')}
     {label && <span className="sr-only"> {label}</span>}
-  </span>;
+  </button>;
 }
 
 // Keep the DOM bounded even for a large, mostly unknown array.
 const pageSize = 12;
 
-export default function ArrayView({ variable }) {
+export default function ArrayView({ variable, inspect }) {
   const { size, name, reads, writes } = variable;
   const accessed = [...new Set([...writes, ...reads])].filter(i => i >= 0 && i < size);
   const focus = accessed[0] ?? 0;
@@ -39,7 +43,7 @@ export default function ArrayView({ variable }) {
         const i = first + offset;
         return <div key={i} aria-label={name + '[' + i + ']'}>
           <small>[{i}]</small>
-          <Value variable={variable} index={i} />
+          <Value variable={variable} index={i} inspect={inspect} />
         </div>;
       })}
     </div>

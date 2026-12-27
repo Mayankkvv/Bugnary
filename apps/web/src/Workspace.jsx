@@ -5,6 +5,7 @@ import { active, useSession } from './useSession.js';
 import CodeViewer from './components/CodeViewer.jsx';
 import Timeline from './components/Timeline.jsx';
 import VariablePanel from './components/VariablePanel.jsx';
+import DependencySlice from './components/DependencySlice.jsx';
 
 const labels = {
   queued: 'Queued', compiling: 'Compiling', running: 'Running',
@@ -12,7 +13,8 @@ const labels = {
   timeout: 'Time limit exceeded', unsupported: 'Unsupported code', failed: 'Submission failed',
 };
 
-function Result({ job, issue, retry, edit, index, select }) {
+function Result({ job, issue, retry, edit, index, select, token, expire }) {
+  const [selection, inspect] = useState(null);
   if (active(job.status)) return <section className="panel progress" role="status">
     <LoaderCircle className="spin" /> {labels[job.status]}… {issue}
   </section>;
@@ -35,9 +37,12 @@ function Result({ job, issue, retry, edit, index, select }) {
     </div>
     <div className={events?.length ? 'inspection' : undefined}>
       <CodeViewer code={job.code} line={events?.[index]?.line} />
-      {events?.length > 0 && <VariablePanel events={events} index={index} />}
+      {events?.length > 0 && <VariablePanel events={events} index={index} inspect={inspect} />}
     </div>
     {events && <Timeline events={events} index={index} select={select} />}
+    {selection && <DependencySlice key={selection.target + ':' + selection.step}
+      selection={selection} events={events} sessionId={job.id} token={token} expire={expire}
+      index={index} select={select} close={() => inspect(null)} />}
   </section>;
 }
 
@@ -78,7 +83,7 @@ export default function Workspace({ token, expire, logout, brand }) {
         <h1>{editing ? 'New submission' : 'Submission'}</h1>
         {editing && job?.events && <button disabled={pending} onClick={() => setEditing(false)}>Back to trace</button>}
       </div>
-      {!editing && job ? <Result job={job} issue={issue} retry={retry} index={index}
+      {!editing && job ? <Result job={job} issue={issue} retry={retry} index={index} token={token} expire={expire}
         select={select} edit={() => setEditing(true)} /> :
         <form onSubmit={submit} className="editor">
           <section className="panel code">

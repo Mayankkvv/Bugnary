@@ -70,6 +70,7 @@ unknown fields.
 | `POST /api/sessions` | HTTP 201 with `id` and status `queued` |
 | `GET /api/sessions/:id` | HTTP 200 with `id`, `status` and `error`. Other users' sessions and missing IDs both return 404. |
 | `GET /api/sessions/:id/trace?chunk=0` | HTTP 200 with `index` and up to 250 ordered `events` for the owner. |
+| `GET /api/sessions/:id/slice?step=7` | HTTP 200 with ordered `steps`, causal `edges`, `missing` links and a `truncated` flag for a recorded write. |
 
 Send a JSON object with `site` (`web`, `leetcode` or `codeforces`), nonblank
 `code` and string `input` (which can be empty). Optional fields are
@@ -230,6 +231,39 @@ root and submit again. Old traces lack the identity and size metadata.
 ```powershell
 docker build --network none -t bugnary-sandbox:step12 -f sandbox/Dockerfile .
 ```
+
+### Explaining a value
+
+Click a scalar or indexed value to follow its most recent write at or before
+the current timeline position. A question mark with no recorded write shows
+a message. The dependency list stays on the selected write while you click
+individual rows to move the timeline. Click a different value to change the
+selection. Arrows point from a cause to a later step that used it.
+
+- **data** follows a recorded read back to its source write.
+- **condition** follows the branch that controlled an event. The branch's
+  own reads and any enclosing conditions are included.
+
+For example, run [off_by_one.cpp](tests/bugs/off_by_one.cpp) with empty input,
+go to step 7 and select `sum`. The slice includes steps 1, 3, 4, 5 and 7.
+Step 4 supplies `i = 0` to the check at step 5. That check, `i < 1`, allowed
+the addition at step 7. The later failed check is outside this write's history.
+
+The API accepts a single positive `step` up to 20,000. Invalid queries return
+400. An absent write, unpublished trace or another user's session returns
+404. The service reads chunks from the owner's published attempt as needed.
+Each step appears once in ascending order. Each edge has `from`, `to` and
+`kind`. The web app uses these step numbers to find source lines and values
+in the loaded trace.
+
+Set `SLICE_MAX_DEPTH` (default 64 links, minimum 0) and `SLICE_MAX_SIZE`
+(default 256 steps, minimum 1) in the root `.env` and restart the API to
+change limits. The selected write counts as one step at depth zero. The API
+sets `truncated` when the limits exclude a dependency. Broken links are
+listed separately in `missing`. A truncated execution trace has its own
+notice on the timeline.
+
+### Web checks
 
 Run just the component tests or check the production build with
 
