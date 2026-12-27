@@ -165,6 +165,7 @@ private:
     std::map<decltype(Ref{}.key()), Step> lastWrite;
     std::set<std::pair<unsigned, unsigned>> initializedSequences;
     Step count = 0;
+    Step eventLimit = limit;
     Step active = 0;
     std::vector<Dependency> operands;
     bool overflow = false;

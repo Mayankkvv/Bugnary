@@ -1,0 +1,7 @@
+**
+!tracer/CMakeLists.txt
+!tracer/src/rewriter.cpp
+!tracer/src/rewriter.hpp
+!tracer/src/main.cpp
+!tracer/runtime/trace_runtime.hpp
+!tracer/runtime/trace_runtime.cpp

@@ -86,6 +86,59 @@ marks the session `failed` and returns HTTP 503 with its ID and a generic error.
 There is no worker yet. Queued submissions remain stored without compilation
 or execution.
 
+## Standalone Docker sandbox
+
+Run from the repository root with Node.js and Docker Desktop using Linux
+containers and cgroup v2. Build the development image once, then the
+non-root sandbox image. The sandbox build context uses an allowlist of
+tracer files. No API, worker, MongoDB or Redis service is needed.
+
+```sh
+docker build -t bugnary-dev -f tracer/Dockerfile.dev tracer
+docker build --network none -t bugnary-sandbox:step12 -f sandbox/Dockerfile .
+node sandbox/runner.js tests/samples/arrays.cpp
+node sandbox/test.js
+```
+
+The CLI accepts a source path and an optional input file path. It prints
+one JSON result with the status and, on success, stdout and the trace.
+The older PowerShell tracer command below is for trusted local examples.
+Use the standalone runner for isolated jobs.
+
+Every job starts a fresh container as UID/GID 65534. The runner checks the
+Docker configuration and effective kernel limits before sending source.
+The root filesystem is read-only. A 32 MiB executable tmpfs at `/tmp`
+holds the job files. There are no host mounts, Docker socket, project files
+or application credentials. Docker networking is disabled. The runner drops
+all capabilities, sets no-new-privileges and requires the seccomp filter,
+one CPU, 256 MiB RAM, zero additional swap and a maximum of 64 processes.
+
+The host uses fixed Docker commands with shell execution disabled. Source
+and input travel over stdin. Rewriting and compilation share 15 seconds.
+Execution gets 5 seconds. Combined program stdout and stderr are limited to
+1,000,000 bytes. The trace is separate, with at most 20,000 events and a
+16 MiB collection limit. A timeout or excess output triggers forced container
+removal. Cleanup is checked on every exit. The image also has a 45-second
+fallback lifetime for a disconnected runner.
+
+To tighten limits for a job, pass an options object to the JavaScript API.
+Each setting must be a positive integer at or below the default.
+
+```js
+import { runJob } from './sandbox/runner.js';
+
+const result = await runJob({ code, input }, {
+  compileMs: 12000, runMs: 3000, outputBytes: 500000, traceEvents: 10000,
+});
+```
+
+The test script runs one check at a time and stops on the first failure.
+It uses a bounded, single-parent PID pressure test and one allocation over
+the memory ceiling. The fixed PID, filesystem and network probes run under
+the same limits without depending on the tracer accepting unsupported APIs.
+They check kernel enforcement separately from language rejection. Docker
+isolation still relies on the host kernel and Docker daemon.
+
 ## Phase 1 support
 
 The command-line tracer rewrites a copy of one C++17 file and saves a JSONL

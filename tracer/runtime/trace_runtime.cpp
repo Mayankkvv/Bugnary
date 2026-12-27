@@ -1,5 +1,7 @@
 #include "trace_runtime.hpp"
+#include <charconv>
 #include <cstdlib>
+#include <string_view>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -11,6 +13,13 @@ std::string Ref::label() const {
 }
 
 Runtime::Runtime(const std::string &path) {
+    if (const char *raw = std::getenv("BUGNARY_TRACE_LIMIT")) {
+        std::string_view text(raw);
+        auto parsed = std::from_chars(text.begin(), text.end(), eventLimit);
+        if (parsed.ec != std::errc{} || parsed.ptr != text.end() ||
+            eventLimit == 0 || eventLimit > limit)
+            throw std::invalid_argument("Invalid trace event limit");
+    }
     file.exceptions(std::ios::failbit | std::ios::badbit);
     file.open(path, std::ios::binary | std::ios::trunc);
 }
@@ -72,7 +81,7 @@ void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
                    const Value &value, const std::vector<Dependency> &reads,
                    Step controlledBy, const char *type) {
-    if (count == limit) {
+    if (count == eventLimit) {
         if (!overflow) {
             // Replace the final "}\n" only when a real event is dropped.
             file.seekp(-2, std::ios::end);
