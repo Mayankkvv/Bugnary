@@ -1,5 +1,18 @@
 name: bugnary
 services:
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:16379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   mongo:
     image: mongo:8.0
     ports:
@@ -14,3 +27,4 @@ services:
 
 volumes:
   mongo-data:
+  redis-data:

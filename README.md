@@ -9,7 +9,7 @@ from the repository root. The npm workspaces are `apps/api` and `packages/shared
 
 ```sh
 npm ci
-docker compose up -d --wait mongo
+docker compose up -d --wait mongo redis
 npm test
 ```
 
@@ -18,6 +18,11 @@ MongoDB listens on `127.0.0.1:27017` only. The named volume
 development database has no MongoDB authentication. Keep it on loopback.
 Tests create and remove a unique `bugnary_test_*` database on this local
 instance, independently of the application's connection string.
+
+Redis is published only on `127.0.0.1:16379` and uses the named volume
+`bugnary_redis-data`. The API defaults to this Compose service. Set
+`REDIS_URL` in the root `.env` only to override it. The tests use a unique
+queue on the local service and remove it afterward.
 
 For a fresh checkout, create the ignored root `.env` with this command.
 It generates a secret without printing it and refuses to overwrite an existing file.
@@ -52,6 +57,34 @@ after one hour. Keep tokens and signing keys private.
 
 Invalid inputs return 400, duplicate registrations return 409, and invalid
 credentials or missing, invalid or expired bearer tokens return 401.
+
+### Sessions
+
+Send a bearer token with both requests. The API gets the owner from the
+verified token. It rejects client-supplied `userId`, `status` and other
+unknown fields.
+
+| Request | Result |
+| --- | --- |
+| `POST /api/sessions` | HTTP 201 with `id` and status `queued` |
+| `GET /api/sessions/:id` | HTTP 200 with `id`, `status` and `error`. Other users' sessions and missing IDs both return 404. |
+
+Send a JSON object with `site` (`web`, `leetcode` or `codeforces`), nonblank
+`code` and string `input` (which can be empty). Optional fields are
+`problemId` (a string), `expected` and `language`. The only accepted language
+is `C++17`, also the default. Code is limited to 64 KiB. Input and expected
+output are limited to 256 KiB each, measured in UTF-8 bytes. The JSON body
+limit is 1 MiB. Invalid fields return 400 and oversized requests return 413.
+
+Each API process allows 10 authenticated creation attempts per user per
+minute, including rejected attempts. Further attempts return 429. Fetches
+do not use this quota. Restarting the process resets its counters.
+
+The API saves the session in MongoDB before adding a job to the BullMQ
+`bugnary-sessions` queue. Job data contains only `sessionId`. A queue failure
+marks the session `failed` and returns HTTP 503 with its ID and a generic error.
+There is no worker yet. Queued submissions remain stored without compilation
+or execution.
 
 ## Phase 1 support
 

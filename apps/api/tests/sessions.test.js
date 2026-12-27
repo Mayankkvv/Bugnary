@@ -1,0 +1,155 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { CODE_BYTES, IO_BYTES } from '@bugnary/shared';
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
+import { createApp } from '../src/app.js';
+import { Session } from '../src/models/Session.js';
+import { User } from '../src/models/User.js';
+import { createSessionQueue, LOCAL_REDIS_URL } from '../src/queues/sessions.js';
+import { CREATE_LIMIT } from '../src/routes/sessions.js';
+
+const secret = randomBytes(32);
+const database = 'bugnary_test_' + randomUUID().replaceAll('-', '');
+const submission = {
+  site: 'web', language: 'C++17', problemId: 'example',
+  code: 'opaque test text', input: '1 2\n', expected: '3\n',
+};
+let producer, api, owner, other;
+
+async function account(name) {
+  const user = await User.create({
+    name, email: name + '@example.org', passwordHash: randomBytes(32).toString('hex'),
+  });
+  const token = jwt.sign({}, secret, { subject: user.id, expiresIn: '5m' });
+  return { id: user.id, auth: 'Bearer ' + token };
+}
+
+beforeAll(async () => {
+  await mongoose.connect('mongodb://127.0.0.1:27017', {
+    dbName: database, serverSelectionTimeoutMS: 4000,
+  });
+  owner = await account('owner');
+  other = await account('other');
+  producer = createSessionQueue(LOCAL_REDIS_URL, database);
+  await producer.queue.waitUntilReady();
+}, 10000);
+
+beforeEach(() => {
+  api = request(createApp(secret, producer.enqueue));
+});
+
+afterAll(async () => {
+  try {
+    if (producer?.connection.status === 'ready' && producer.queue.name === database) {
+      await producer.queue.obliterate({ force: true });
+    }
+  } finally {
+    producer?.connection.disconnect();
+    if (producer) await producer.queue.close();
+    if (mongoose.connection.readyState === 1 && mongoose.connection.name === database) {
+      await mongoose.connection.dropDatabase();
+    }
+    await mongoose.disconnect();
+  }
+});
+
+function create(body = submission, account = owner) {
+  return api.post('/api/sessions').set('Authorization', account.auth).send(body);
+}
+
+function fetchSession(id, account = owner) {
+  return api.get('/api/sessions/' + id).set('Authorization', account.auth);
+}
+
+test('creation persists only the authenticated owner and returns a queued ID', async () => {
+  const { body } = await create().expect(201);
+  expect(body).toEqual({ id: expect.stringMatching(/^[a-f0-9]{24}$/), status: 'queued' });
+  const saved = await Session.findById(body.id).lean();
+  expect(saved).toMatchObject({ ...submission, status: 'queued', error: null });
+  expect(saved.userId.toString()).toBe(owner.id);
+  expect(saved.createdAt).toBeInstanceOf(Date);
+});
+
+test('BullMQ receives only sessionId and the job stays waiting', async () => {
+  const { body } = await create().expect(201);
+  const job = await producer.queue.getJob(body.id);
+  expect(job.data).toEqual({ sessionId: body.id });
+  expect(await job.getState()).toBe('waiting');
+});
+
+test('owner fetches status only and omitted language defaults to C++17', async () => {
+  const { body } = await create({ site: 'leetcode', code: 'text', input: '' }).expect(201);
+  await fetchSession(body.id).expect(200, { ...body, error: null });
+  expect((await Session.findById(body.id)).language).toBe('C++17');
+});
+
+test('foreign and absent sessions are indistinguishable', async () => {
+  const { body } = await create().expect(201);
+  const foreign = await fetchSession(body.id, other).expect(404);
+  const missing = await fetchSession(new mongoose.Types.ObjectId()).expect(404);
+  expect(foreign.body).toEqual(missing.body);
+  await fetchSession('invalid').expect(400);
+});
+
+test('invalid payloads, forged owners and status overrides never create records', async () => {
+  const before = await Session.countDocuments();
+  for (const bad of [
+    { language: 'Python' }, { site: 'bad' }, { code: '  ' }, { input: 1 },
+    { expected: [] }, { problemId: '' }, { userId: other.id }, { status: 'done' },
+  ]) {
+    await create({ ...submission, ...bad }).expect(400);
+  }
+  expect(await Session.countDocuments()).toBe(before);
+});
+
+test('enforces UTF-8 byte limits and accepts exact boundaries', async () => {
+  await create({ ...submission, code: 'é'.repeat(CODE_BYTES / 2 + 1) }).expect(413);
+  await create({ ...submission, input: 'a'.repeat(IO_BYTES + 1) }).expect(413);
+  await create({ ...submission, expected: 'a'.repeat(IO_BYTES + 1) }).expect(413);
+  await create({ ...submission, code: 'a'.repeat(CODE_BYTES),
+    input: 'a'.repeat(IO_BYTES), expected: 'a'.repeat(IO_BYTES) }).expect(201);
+});
+
+test('creation quota is per user and does not limit fetches', async () => {
+  let id;
+  for (let i = 0; i < CREATE_LIMIT; i++) {
+    const result = await create().expect(201);
+    id = result.body.id;
+  }
+  await create().expect(429);
+  await fetchSession(id).expect(200);
+  await create(submission, other).expect(201);
+});
+
+test('unavailable Redis marks the saved session failed and returns 503', async () => {
+  const disconnected = createSessionQueue(LOCAL_REDIS_URL, database);
+  await disconnected.queue.waitUntilReady();
+  await disconnected.queue.close();
+  const ended = once(disconnected.connection, 'end');
+  disconnected.connection.disconnect();
+  await ended;
+  api = request(createApp(secret, disconnected.enqueue));
+  const { body } = await create().expect(503);
+  expect(body.status).toBe('failed');
+  await fetchSession(body.id).expect(200, body);
+  expect(await producer.queue.getJob(body.id)).toBeFalsy();
+});
+
+test('a rejected queue add records a generic error without backend details', async () => {
+  const add = vi.spyOn(producer.queue, 'add').mockRejectedValueOnce(new Error('internal failure'));
+  try {
+    const { body } = await create().expect(503);
+    expect(body.error).toBe('Session queue unavailable');
+    expect((await Session.findById(body.id)).status).toBe('failed');
+  } finally {
+    add.mockRestore();
+  }
+});
+
+test('both endpoints require a token', async () => {
+  await api.post('/api/sessions').send(submission).expect(401);
+  await api.get('/api/sessions/' + new mongoose.Types.ObjectId()).expect(401);
+});

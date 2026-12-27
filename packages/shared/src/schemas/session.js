@@ -1,0 +1,26 @@
+import { z } from 'zod';
+
+export const SESSION_SITES = ['web', 'leetcode', 'codeforces'];
+export const SESSION_STATES = [
+  'queued', 'compiling', 'running', 'done', 'compile_error',
+  'runtime_error', 'timeout', 'unsupported', 'failed',
+];
+export const CODE_BYTES = 64 * 1024;
+export const IO_BYTES = 256 * 1024;
+
+const encoder = new TextEncoder();
+const limited = bytes => z.string().refine(
+  value => encoder.encode(value).length <= bytes,
+  { message: 'Field exceeds byte limit', params: { tooLarge: true } },
+);
+
+export const createSessionSchema = z.strictObject({
+  site: z.enum(SESSION_SITES),
+  problemId: z.string().trim().min(1).max(200).optional(),
+  language: z.literal('C++17').default('C++17'),
+  code: limited(CODE_BYTES).refine(value => value.trim().length > 0),
+  input: limited(IO_BYTES),
+  expected: limited(IO_BYTES).optional(),
+});
+
+export const sessionIdSchema = z.string().regex(/^[a-f\d]{24}$/i);
