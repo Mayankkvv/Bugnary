@@ -1,6 +1,6 @@
 # Bugnary
 
-A debugger that shows why a C++ contest solution gives a wrong answer.
+A debugger that shows why a C++ submission gives a wrong answer.
 
 ## Tracer development environment
 
