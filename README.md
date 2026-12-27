@@ -180,9 +180,29 @@ stored without comparison. The page follows the current submission over
 Socket.IO, checks status after reconnecting and refreshes active jobs every
 five seconds in case an event was missed.
 
-After success the page shows numbered source and counts events across
-all chunks. The first missing chunk ends the count. **Edit submission**
-restores the form. Reloading the page clears the current submission view.
+### Navigating a trace
+
+After a successful run or a runtime error, the page loads the recorded
+events in chunk order. The first missing chunk (HTTP 404) ends the trace.
+If loading fails, **Retry** reloads the chunks without running the code again.
+
+The timeline starts at the first event. Drag the slider or use these controls.
+
+| Button | Key | Action |
+| --- | --- | --- |
+| First | Home | Jump to the first event |
+| Back | Left arrow | Move back one event |
+| Next | Right arrow | Move forward one event |
+| Last | End | Jump to the last recorded event |
+
+The highlighted line scrolls into view as you move. The details show the
+step, type, source line, target, value and warning. Keyboard shortcuts leave
+text fields alone. Empty traces show a message. A single event stays selected
+with navigation disabled. A truncation notice means later events were dropped.
+
+Use **Edit submission** to change the draft and **Back to trace** to return
+to the same event in the original submitted code. Submitting another job
+replaces that trace. Reloading the page clears the current submission view.
 
 Run just the component tests or check the production build with
 

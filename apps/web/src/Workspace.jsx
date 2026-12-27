@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { CheckCircle2, CodeXml, LoaderCircle, LogOut, Play, TriangleAlert } from 'lucide-react';
 import { request } from './api.js';
 import { active, useSession } from './useSession.js';
+import CodeViewer from './components/CodeViewer.jsx';
+import Timeline from './components/Timeline.jsx';
 
 const labels = {
   queued: 'Queued', compiling: 'Compiling', running: 'Running',
@@ -9,25 +11,29 @@ const labels = {
   timeout: 'Time limit exceeded', unsupported: 'Unsupported code', failed: 'Submission failed',
 };
 
-function Result({ job, issue, retry, edit }) {
+function Result({ job, issue, retry, edit, index, select }) {
   if (active(job.status)) return <section className="panel progress" role="status">
     <LoaderCircle className="spin" /> {labels[job.status]}… {issue}
   </section>;
-  if (job.status !== 'done') return <section className="panel failure" role="alert">
+  const runtimeError = job.status === 'runtime_error';
+  if (job.status !== 'done' && !runtimeError) return <section className="panel failure" role="alert">
     <h2><TriangleAlert />{labels[job.status] || 'Submission failed'}</h2>
     <pre>{job.error || 'Please check your code and try again.'}</pre>
     <button onClick={edit}>Edit submission</button>
   </section>;
+  const { events } = job;
   return <section className="panel">
     <div className="bar">
-      <h2><CheckCircle2 /> Done</h2>
+      {runtimeError ? <div className="runtime" role="alert">
+        <h2><TriangleAlert />Runtime error</h2><pre>{job.error}</pre>
+      </div> : <h2><CheckCircle2 /> Done</h2>}
       {issue ? <span role="alert">{issue} <button onClick={retry}>Retry</button></span>
-        : <span role="status">{job.count == null ? 'Loading trace…'
-          : job.count + (job.count === 1 ? ' event' : ' events')}</span>}
+        : <span role="status">{!events ? 'Loading trace…'
+          : events.length + (events.length === 1 ? ' event' : ' events')}</span>}
       <button onClick={edit}>Edit submission</button>
     </div>
-    <pre className="source" aria-label="Submitted code">{job.code.split('\n').map((line, i) =>
-      <span key={i}><b aria-hidden="true">{i + 1}</b><code>{line}</code></span>)}</pre>
+    <CodeViewer code={job.code} line={events?.[index]?.line} />
+    {events && <Timeline events={events} index={index} select={select} />}
   </section>;
 }
 
@@ -38,6 +44,8 @@ export default function Workspace({ token, expire, logout, brand }) {
   const [expected, setExpected] = useState('');
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [editing, setEditing] = useState(true);
+  const [index, select] = useState(0);
 
   async function submit(event) {
     event.preventDefault();
@@ -47,6 +55,8 @@ export default function Workspace({ token, expire, logout, brand }) {
       const body = { site: 'web', language: 'C++17', code, input, ...(expected && { expected }) };
       const state = await request('sessions', { token, body, expire });
       start({ ...state, code });
+      select(0);
+      setEditing(false);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -60,8 +70,12 @@ export default function Workspace({ token, expire, logout, brand }) {
       <button onClick={() => logout()}><LogOut /> Log out</button>
     </div></header>
     <main className="workspace">
-      <h1>{job ? 'Submission' : 'New submission'}</h1>
-      {job ? <Result job={job} issue={issue} retry={retry} edit={() => start(null)} /> :
+      <div className="heading">
+        <h1>{editing ? 'New submission' : 'Submission'}</h1>
+        {editing && job?.events && <button disabled={pending} onClick={() => setEditing(false)}>Back to trace</button>}
+      </div>
+      {!editing && job ? <Result job={job} issue={issue} retry={retry} index={index}
+        select={select} edit={() => setEditing(true)} /> :
         <form onSubmit={submit} className="editor">
           <section className="panel code">
             <div className="bar"><label htmlFor="code"><CodeXml /> Source code</label><span>C++17</span></div>

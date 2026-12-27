@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
-import { countTrace, request } from './api.js';
+import { loadTrace, request } from './api.js';
 
 export const active = status => ['queued', 'compiling', 'running'].includes(status);
 
@@ -10,7 +10,7 @@ export function useSession(token, expire) {
   const [issue, setIssue] = useState('');
   const [attempt, setAttempt] = useState(0);
   const id = job?.id;
-  const done = job?.status === 'done';
+  const hasTrace = job?.status === 'done' || job?.status === 'runtime_error';
   const [socket] = useState(() => io({ auth: { token }, autoConnect: false }));
 
   useEffect(() => {
@@ -72,16 +72,16 @@ export function useSession(token, expire) {
   }, [id, token, expire, socket]);
 
   useEffect(() => {
-    if (!done) return;
+    if (!hasTrace) return;
     const controller = new AbortController();
     const { signal } = controller;
-    countTrace(id, { token, expire, signal }).then(count => {
-      if (!signal.aborted) setJob(previous => ({ ...previous, count }));
+    loadTrace(id, { token, expire, signal }).then(events => {
+      if (!signal.aborted) setJob(previous => previous?.id === id ? { ...previous, events } : previous);
     }).catch(() => {
       if (!signal.aborted) setIssue('Could not load the trace.');
     });
     return () => controller.abort();
-  }, [id, done, token, expire, attempt]);
+  }, [id, hasTrace, token, expire, attempt]);
 
   return {
     job, online, issue,

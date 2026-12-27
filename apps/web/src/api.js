@@ -19,13 +19,17 @@ export async function request(path, { token, body, signal, expire, chunk } = {})
   return data;
 }
 
-export async function countTrace(id, options) {
-  let count = 0;
+export async function loadTrace(id, options) {
+  const events = [];
   for (let index = 0; ; index++) {
     const chunk = await request('sessions/' + id + '/trace?chunk=' + index,
       { ...options, chunk: true });
-    if (!chunk) return count;
-    if (chunk.index !== index || !Array.isArray(chunk.events)) throw new Error('Invalid trace chunk.');
-    count += chunk.events.length;
+    if (!chunk) return events;
+    if (chunk.index !== index || !Array.isArray(chunk.events) ||
+        chunk.events.some(event => !event || typeof event.type !== 'string' ||
+          !Number.isInteger(event.step) || !Number.isInteger(event.line))) {
+      throw new Error('Invalid trace chunk.');
+    }
+    events.push(...chunk.events);
   }
 }

@@ -1,0 +1,54 @@
+import { useEffect } from 'react';
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, TriangleAlert } from 'lucide-react';
+
+function details(event) {
+  const warning = event.warning ?? (event.type === 'warning' ? event.value : null);
+  return [
+    ['Step', event.step], ['Type', event.type], ['Line', event.line],
+    ['Target', event.target], ['Value', event.value], ['Warning', warning],
+  ];
+}
+
+export default function Timeline({ events, index, select }) {
+  const last = events.length - 1;
+  const event = events[index];
+  useEffect(() => {
+    if (last < 1) return;
+    function navigate(e) {
+      if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing ||
+          e.target.isContentEditable || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+      const positions = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: last };
+      if (!Object.hasOwn(positions, e.key)) return;
+      e.preventDefault();
+      select(Math.max(0, Math.min(last, positions[e.key])));
+    }
+    window.addEventListener('keydown', navigate);
+    return () => window.removeEventListener('keydown', navigate);
+  }, [last, index, select]);
+
+  if (!event) return <p className="notice">No trace events were recorded.</p>;
+  return <section className="timeline" aria-label="Trace timeline">
+    {events[last].truncated && <p className="notice truncated">
+      <TriangleAlert size={17} />Trace truncated. Only the first {events.length} events are available.
+    </p>}
+    <div className="transport">
+      <div className="controls">
+        <button disabled={!index} onClick={() => select(0)}><ChevronsLeft />First</button>
+        <button disabled={!index} onClick={() => select(index - 1)}><ChevronLeft />Back</button>
+        <button disabled={index === last} onClick={() => select(index + 1)}>Next<ChevronRight /></button>
+        <button disabled={index === last} onClick={() => select(last)}>Last<ChevronsRight /></button>
+      </div>
+      <input aria-label="Trace event" type="range" min="1" max={events.length}
+        value={index + 1} disabled={!last} onChange={e => select(e.target.valueAsNumber - 1)} />
+      <span>{index + 1} / {events.length}</span>
+    </div>
+    <dl aria-label="Current event" aria-live="polite">
+      {details(event).map(([label, value]) => <div key={label}>
+        <dt>{label}</dt>
+        <dd className={label === 'Warning' && value ? 'warning' : undefined}>
+          {value == null || value === '' ? '—' : String(value)}
+        </dd>
+      </div>)}
+    </dl>
+  </section>;
+}

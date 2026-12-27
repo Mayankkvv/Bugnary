@@ -89,8 +89,8 @@ test('submits fields, filters events, reconciles on reconnect and counts all chu
   expect(screen.getByText('Running…')).toBeTruthy();
   act(() => { socket.emit('disconnect'); });
   reply({ status: 'done' });
-  reply({ index: 0, events: Array(250).fill({}) });
-  reply({ index: 1, events: [{}] });
+  reply({ index: 0, events: Array.from({ length: 250 }, (_, i) => ({ step: i + 1, line: 1, type: 'write' })) });
+  reply({ index: 1, events: [{ step: 251, line: 2, type: 'branch', value: false }] });
   reply({}, 404);
   act(() => { socket.emit('connect'); });
   await screen.findByText('251 events');
@@ -100,8 +100,18 @@ test('submits fields, filters events, reconciles on reconnect and counts all chu
   expect(screen.getByText('3')).toBeTruthy();
   expect(screen.getByText('// <img src=x>')).toBeTruthy();
   expect(document.querySelector('img')).toBeNull();
+  fill('Trace event', '250');
+  click('Next');
+  expect(screen.getByText('251')).toBeTruthy();
+  expect(screen.getByText('false')).toBeTruthy();
   click('Edit submission');
   expect(screen.getByLabelText('Source code').value).toBe(code);
+  fill('Source code', 'changed draft');
+  click('Back to trace');
+  expect(currentLine()).toBe('// <img src=x>');
+  expect(screen.getByRole('slider').value).toBe('251');
+  click('Edit submission');
+  expect(screen.getByLabelText('Source code').value).toBe('changed draft');
 });
 
 test('an older GET cannot undo a live update', async () => {
@@ -137,7 +147,9 @@ test.each([
 ])('renders %s safely', async (status, title) => {
   queued();
   await submit();
+  if (status === 'runtime_error') reply({}, 404);
   emit(status, '<img src=x>');
+  if (status === 'runtime_error') await screen.findByText('0 events');
   expect(screen.getByRole('alert').textContent).toContain(title);
   expect(screen.getByText('<img src=x>')).toBeTruthy();
   expect(document.querySelector('img')).toBeNull();
@@ -153,5 +165,113 @@ test('trace failure can be retried without submitting again', async () => {
   reply({}, 404);
   click('Retry');
   await waitFor(() => expect(screen.getByText('0 events')).toBeTruthy());
+  expect(screen.getByText('No trace events were recorded.')).toBeTruthy();
+  expect(screen.queryByRole('slider')).toBeNull();
   expect(fetch.mock.calls.filter(([, opts]) => opts.method === 'POST')).toHaveLength(1);
+});
+
+const events = [
+  { step: 1, type: 'write', line: 1, target: 'sum', value: 0 },
+  { step: 2, type: 'branch', line: 2, target: 'i<n', value: false },
+  { step: 3, type: 'write', line: 3, target: 'i', value: 5 },
+];
+const currentLine = () => document.querySelector('[aria-current="step"] code')?.textContent;
+const detail = label => screen.getByText(label).nextElementSibling.textContent;
+async function showTrace(data = events, status = 'done') {
+  queued();
+  await submit();
+  reply({ index: 0, events: data });
+  reply({}, 404);
+  emit(status, status === 'runtime_error' ? 'out_of_bounds at line 2' : null);
+  return screen.findByRole('slider');
+}
+
+test('buttons and slider select event details, highlight and scroll the submitted line', async () => {
+  const scroll = vi.fn();
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scroll;
+  try {
+    const slider = await showTrace();
+    expect(currentLine()).toBe('int main() {');
+    expect(detail('Value')).toBe('0');
+    expect(screen.getByRole('button', { name: 'Back' }).disabled).toBe(true);
+    click('Next');
+    expect(currentLine()).toBe('// <img src=x>');
+    expect(scroll.mock.contexts.at(-1)).toBe(document.querySelector('[aria-current="step"]'));
+    expect(['Step', 'Type', 'Line', 'Target', 'Value'].map(detail))
+      .toEqual(['2', 'branch', '2', 'i<n', 'false']);
+    click('Last');
+    expect(slider.value).toBe('3');
+    expect(screen.getByRole('button', { name: 'Next' }).disabled).toBe(true);
+    click('Back');
+    expect(slider.value).toBe('2');
+    click('First');
+    expect(slider.value).toBe('1');
+    fill('Trace event', '3');
+    expect(currentLine()).toBe('}');
+  } finally {
+    if (original) HTMLElement.prototype.scrollIntoView = original;
+    else delete HTMLElement.prototype.scrollIntoView;
+  }
+});
+
+test('keyboard navigation clamps at the ends and leaves typing alone', async () => {
+  const slider = await showTrace();
+  for (const [key, value] of [['ArrowLeft', '1'], ['ArrowRight', '2'], ['End', '3'],
+    ['ArrowRight', '3'], ['ArrowLeft', '2'], ['Home', '1']]) {
+    fireEvent.keyDown(window, { key });
+    expect(slider.value).toBe(value);
+  }
+  for (const tag of ['input', 'textarea']) {
+    const field = document.body.appendChild(document.createElement(tag));
+    try {
+      field.focus();
+      expect(fireEvent.keyDown(field, { key: 'End' })).toBe(true);
+      expect(slider.value).toBe('1');
+    } finally {
+      field.remove();
+    }
+  }
+});
+
+test('one recorded event remains visible with all navigation disabled', async () => {
+  const slider = await showTrace([events[0]]);
+  expect(slider.disabled).toBe(true);
+  expect(currentLine()).toBe('int main() {');
+  for (const name of ['First', 'Back', 'Next', 'Last'])
+    expect(screen.getByRole('button', { name }).disabled).toBe(true);
+});
+
+test('truncation is visible from the first event and limits navigation to recorded events', async () => {
+  const slider = await showTrace([events[0], { ...events[1], truncated: true }]);
+  expect(screen.getByText(/Trace truncated/)).toBeTruthy();
+  click('Last');
+  expect(slider.max).toBe('2');
+  expect(detail('Step')).toBe('2');
+});
+
+test('a runtime warning is navigable and rendered as text', async () => {
+  await showTrace([events[0], { step: 2, type: 'warning', target: 'a[4]', line: 2,
+    value: 'out_of_bounds' }], 'runtime_error');
+  click('Last');
+  expect(detail('Warning')).toBe('out_of_bounds');
+  expect(detail('Target')).toBe('a[4]');
+  expect(currentLine()).toBe('// <img src=x>');
+});
+
+test('a later chunk failure hides partial results and retry does not duplicate events', async () => {
+  queued();
+  await submit();
+  reply({ index: 0, events: [events[0]] });
+  reply({}, 503);
+  emit('done');
+  await screen.findByRole('alert');
+  expect(screen.queryByRole('slider')).toBeNull();
+  reply({ index: 0, events: [events[0]] });
+  reply({ index: 1, events: events.slice(1) });
+  reply({}, 404);
+  click('Retry');
+  expect((await screen.findByRole('slider')).max).toBe('3');
+  click('Last');
+  expect(detail('Step')).toBe('3');
 });
