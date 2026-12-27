@@ -154,6 +154,22 @@ test('both endpoints require a token', async () => {
   await api.get('/api/sessions/' + new mongoose.Types.ObjectId()).expect(401);
 });
 
+test('missing published chunks are retriable while an empty trace ends normally', async () => {
+  const session = await Session.create({ ...submission, userId: owner.id, status: 'done', traceChunkCount: 2 });
+  const path = '/api/sessions/' + session.id + '/trace?chunk=';
+  const get = index => api.get(path + index).set('Authorization', owner.auth);
+  await get(0).expect(503, { error: 'Trace chunk unavailable' });
+  await get(1).expect(503);
+  await get(2).expect(404);
+  await api.get(path + 1).set('Authorization', other.auth).expect(404);
+  await Session.updateOne({ _id: session.id }, { traceChunkCount: 0 });
+  await get(0).expect(404);
+  await Session.updateOne({ _id: session.id }, { $unset: { traceChunkCount: 1 } });
+  await TraceChunk.create({ sessionId: session.id, generation: 0, index: 1, events: [] });
+  await get(0).expect(503);
+  await get(2).expect(404);
+});
+
 test('slice validates a positive step, owner and published generation across chunk boundaries', async () => {
   const session = await Session.create({ ...submission, userId: owner.id, status: 'runtime_error' });
   const data = { sessionId: session.id, generation: 0 };

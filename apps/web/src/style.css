@@ -60,7 +60,7 @@ textarea { resize: vertical; padding: 18px 20px; outline: none; flex: 1; min-hei
 .source { padding: 20px 0; overflow: auto; max-height: 42vh }
 .source>span { display: block; padding-right: 20px; min-width: 100%; width: max-content }
 .source b { display: inline-block; width: 5em; padding-right: 1.5em; text-align: right; color: #607b72; font-weight: 400; user-select: none }
-.source [aria-current] { background: #def7e9; box-shadow: inset 4px 0 var(--green) }
+.source [aria-current] { background: #def7e9; box-shadow: inset 4px 0 var(--green); scroll-margin-block: 8px }
 .source [aria-current] b { color: var(--green); font-weight: 700 }
 .runtime { min-width: 0 }
 .runtime h2 { color: inherit }

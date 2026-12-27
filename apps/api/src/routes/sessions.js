@@ -10,7 +10,7 @@ export const CREATE_LIMIT = 10;
 function ownedTrace(id, userId) {
   return Session.findOne({
     _id: id, userId, status: { $in: ['done', 'runtime_error'] },
-  }).select('_id __v').lean();
+  }).select('_id __v traceChunkCount').lean();
 }
 
 export function sessionsRouter(secret, enqueue, notify) {
@@ -69,6 +69,14 @@ export function sessionsRouter(secret, enqueue, notify) {
       })
         .select('-_id index events').lean();
       if (chunk) return res.json(chunk);
+      // Only a request past the published end should terminate pagination.
+      // Older sessions have no count, but a later chunk still proves a gap.
+      const missing = owner.traceChunkCount != null
+        ? query.data.chunk < owner.traceChunkCount
+        : await TraceChunk.exists({
+          sessionId: owner._id, generation: owner.__v, index: { $gt: query.data.chunk },
+        });
+      if (missing) return res.status(503).json({ error: 'Trace chunk unavailable' });
     }
     res.status(404).json({ error: 'Trace not found' });
   });

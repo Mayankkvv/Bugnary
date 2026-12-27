@@ -39,6 +39,7 @@ async function storeTrace(sessionId, generation, events) {
     });
   }
   if (writes.length) await TraceChunk.bulkWrite(writes);
+  return writes.length;
 }
 
 export async function processSession(job, sandbox = runJob, publish) {
@@ -66,8 +67,8 @@ export async function processSession(job, sandbox = runJob, publish) {
       await transition({ status: 'running' });
     });
     const final = outcome(result);
-    await storeTrace(sessionId, generation, result.trace ?? []);
-    await transition(final);
+    const traceChunkCount = await storeTrace(sessionId, generation, result.trace ?? []);
+    await transition({ ...final, traceChunkCount });
   } catch {
     const retry = job.attemptsMade + 1 < (job.opts.attempts ?? 1);
     await transition(retry

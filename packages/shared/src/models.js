@@ -10,6 +10,7 @@ const sessionSchema = new mongoose.Schema({
   input: { type: String, default: '' },
   expected: String,
   status: { type: String, enum: SESSION_STATES, default: 'queued', required: true },
+  traceChunkCount: { type: Number, min: 0 },
   error: { type: String, default: null, maxlength: MAX_ERROR_LENGTH },
   createdAt: { type: Date, default: Date.now, immutable: true },
 });

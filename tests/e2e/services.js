@@ -1,0 +1,59 @@
+import { fork } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import mongoose from 'mongoose';
+import { createServer } from 'vite';
+import { test as base } from '@playwright/test';
+import { createApiServer } from '../../apps/api/src/socket.js';
+import { createSessionQueue } from '../../apps/api/src/queues/sessions.js';
+import { User } from '../../apps/api/src/models/User.js';
+
+export const test = base.extend({
+  site: async ({}, use) => {
+    const name = 'bugnary_e2e_' + randomUUID().replaceAll('-', '');
+    const env = { ...process.env };
+    let producer, api, worker, vite;
+    try {
+      await mongoose.connect('mongodb://127.0.0.1:27017/' + name, { serverSelectionTimeoutMS: 5000 });
+      await User.init();
+      producer = createSessionQueue(undefined, name);
+      await producer.queue.waitUntilReady();
+      worker = fork(new URL('./worker.js', import.meta.url), [name], { windowsHide: true });
+      await Promise.race([
+        once(worker, 'message'),
+        once(worker, 'exit').then(() => { throw new Error('Test worker exited before startup'); }),
+      ]);
+
+      // Keep the off-by-one slice complete and force a short cutoff on the long chain.
+      process.env.SLICE_MAX_DEPTH = '4';
+      process.env.SLICE_MAX_SIZE = '256';
+      api = createApiServer(randomBytes(32), producer);
+      await api.ready;
+      api.server.listen(0, process.platform === 'win32' ? '::1' : '127.0.0.1');
+      await once(api.server, 'listening');
+      process.env.PORT = String(api.server.address().port);
+      vite = await createServer({ root: 'apps/web', server: { port: 0 }, logLevel: 'error' });
+      await vite.listen();
+      await use('http://127.0.0.1:' + vite.httpServer.address().port);
+    } finally {
+      for (const key of ['PORT', 'SLICE_MAX_DEPTH', 'SLICE_MAX_SIZE']) {
+        if (env[key] === undefined) delete process.env[key];
+        else process.env[key] = env[key];
+      }
+      await vite?.close();
+      await api?.io.close();
+      if (worker?.connected) {
+        const exit = once(worker, 'exit');
+        worker.disconnect();
+        await exit;
+      }
+      if (producer?.connection.status === 'ready' && producer.queue.name === name)
+        await producer.queue.obliterate({ force: true });
+      await producer?.queue.close();
+      producer?.connection.disconnect();
+      if (mongoose.connection.readyState === 1 && mongoose.connection.name === name)
+        await mongoose.connection.dropDatabase();
+      await mongoose.disconnect();
+    }
+  },
+});

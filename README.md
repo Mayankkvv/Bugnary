@@ -104,8 +104,12 @@ characters. BullMQ retries infrastructure failures once after one second.
 A second failure marks the session `failed`.
 
 For `done` or `runtime_error`, fetch chunks starting at zero (the default).
-Increment the index until a chunk is missing. Missing chunks, pending traces
-and other users' traces return 404. Invalid chunk parameters return 400.
+Increment the index until HTTP 404 signals the end of the published trace.
+Pending traces and other users' traces also return 404. Invalid chunk
+parameters return 400. A missing chunk within the published count returns
+503 so the player can retry. For older sessions without a count, a later
+chunk proves a gap, but a missing final chunk cannot be distinguished from
+the end.
 Only the final attempt's chunks are visible. Retries replace partial results.
 
 Run `npm test` for API, worker and web tests. Backend tests use temporary databases
@@ -184,7 +188,7 @@ five seconds in case an event was missed.
 ### Navigating a trace
 
 After a successful run or a runtime error, the page loads the recorded
-events in chunk order. The first missing chunk (HTTP 404) ends the trace.
+events in chunk order. The worker saves the chunk count with the final status.
 If loading fails, **Retry** reloads the chunks without running the code again.
 
 The timeline starts at the first event. Drag the slider or use these controls.
@@ -271,6 +275,32 @@ Run just the component tests or check the production build with
 npm.cmd test -w @bugnary/web
 npm.cmd run build -w @bugnary/web
 ```
+
+### Phase 3 browser check
+
+Run the following from the repository root after installing dependencies
+with `npm.cmd ci` and building the sandbox image. Playwright uses installed
+Google Chrome by default. For installed Microsoft Edge set
+`$env:BUGNARY_BROWSER = 'msedge'` in PowerShell before running the test.
+
+```powershell
+docker compose up -d --wait mongo redis
+npm.cmd run test:e2e
+```
+
+The test starts Vite, the API and a separate worker on a temporary MongoDB
+database and Redis queue. Both C++ programs run through the Docker sandbox.
+In one 1366 × 768 browser page the test registers a temporary account,
+submits `tests/bugs/off_by_one.cpp`, steps in both directions and checks
+the four contributing steps and the selected write. It jumps back to the
+initial sum using the slice.
+
+The second program produces 521 events. The test hides the middle chunk
+from the API, verifies the error, restores the chunk and retries. It checks
+all four keyboard controls and full visibility of the selected line. A
+test-only depth limit of four links triggers the truncation notice.
+Screenshots stay in the ignored `build/phase3/` directory. Each run replaces
+the previous images. Run this check separately from `npm.cmd test`.
 
 ## Standalone Docker sandbox
 
