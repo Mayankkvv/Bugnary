@@ -6,7 +6,7 @@ import { Session, TraceChunk } from '@bugnary/shared/models';
 
 export const CREATE_LIMIT = 10;
 
-export function sessionsRouter(secret, enqueue) {
+export function sessionsRouter(secret, enqueue, notify) {
   const router = Router();
   router.use(requireAuth(secret));
   const limit = rateLimit({
@@ -28,12 +28,14 @@ export function sessionsRouter(secret, enqueue) {
     }
 
     const session = await Session.create({ ...parsed.data, userId: req.user._id });
+    notify?.(session);
     try {
       await enqueue(session.id);
     } catch {
       session.status = 'failed';
       session.error = 'Session queue unavailable';
       await session.save();
+      notify?.(session);
       return res.status(503).json({ id: session.id, status: session.status, error: session.error });
     }
     res.status(201).json({ id: session.id, status: session.status });

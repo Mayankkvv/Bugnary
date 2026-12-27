@@ -31,3 +31,9 @@ export const SESSION_QUEUE = 'bugnary-sessions';
 export const LOCAL_REDIS_URL = 'redis://127.0.0.1:16379';
 export const CHUNK_SIZE = 250;
 export const MAX_ERROR_LENGTH = 500;
+export const statusChannel = queue => queue + ':status';
+export const sessionStatusSchema = z.strictObject({
+  sessionId: sessionIdSchema,
+  status: z.enum(SESSION_STATES),
+  error: z.string().max(MAX_ERROR_LENGTH).nullable(),
+});

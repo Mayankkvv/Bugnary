@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { createApp } from './app.js';
+import { createApiServer } from './socket.js';
 import { readConfig } from './config.js';
 import { User } from './models/User.js';
 import { createSessionQueue } from './queues/sessions.js';
@@ -15,7 +15,9 @@ try {
   process.exit(1);
 }
 
-const { enqueue } = createSessionQueue(process.env.REDIS_URL || undefined);
-createApp(jwtSecret, enqueue).listen(port, () => {
+const producer = createSessionQueue(process.env.REDIS_URL || undefined);
+const { server, ready } = createApiServer(jwtSecret, producer);
+await ready;
+server.listen(port, () => {
   console.log(`Bugnary API listening on port ${port}`);
 });

@@ -41,7 +41,7 @@ async function storeTrace(sessionId, generation, events) {
   if (writes.length) await TraceChunk.bulkWrite(writes);
 }
 
-export async function processSession(job, sandbox = runJob) {
+export async function processSession(job, sandbox = runJob, publish) {
   const sessionId = sessionIdSchema.parse(job.data.sessionId);
   // Resume interrupted jobs but never replay completed submissions. The version
   // prevents a late attempt from publishing over a newer attempt.
@@ -54,18 +54,23 @@ export async function processSession(job, sandbox = runJob) {
 
   const generation = session.__v;
   const claim = { _id: sessionId, __v: generation };
+  async function transition(state) {
+    const update = await Session.updateOne(claim, state);
+    if (!update.matchedCount) throw new Error(failure);
+    await publish(sessionId, state);
+  }
   try {
+    await publish(sessionId, { status: 'compiling' });
     await TraceChunk.deleteMany({ sessionId, generation: { $lt: generation } });
     const result = await sandbox({ code: session.code, input: session.input }, {}, async () => {
-      const update = await Session.updateOne(claim, { status: 'running' });
-      if (!update.matchedCount) throw new Error(failure);
+      await transition({ status: 'running' });
     });
     const final = outcome(result);
     await storeTrace(sessionId, generation, result.trace ?? []);
-    await Session.updateOne(claim, final);
+    await transition(final);
   } catch {
     const retry = job.attemptsMade + 1 < (job.opts.attempts ?? 1);
-    await Session.updateOne(claim, retry
+    await transition(retry
       ? { status: 'queued', error: null }
       : { status: 'failed', error: failure });
     await TraceChunk.deleteMany({ sessionId, generation });
@@ -74,9 +79,11 @@ export async function processSession(job, sandbox = runJob) {
 }
 
 // BullMQ can fail an exhausted stalled job before calling the processor.
-export async function markExhausted(job) {
+export async function markExhausted(job, publish) {
   if (!job || await job.getState() !== 'failed') return;
-  await Session.updateOne({
+  const state = { status: 'failed', error: failure };
+  const update = await Session.updateOne({
     _id: job.data.sessionId, status: { $in: ['queued', 'compiling', 'running'] },
-  }, { status: 'failed', error: failure });
+  }, state);
+  if (update.matchedCount) await publish(job.data.sessionId, state);
 }

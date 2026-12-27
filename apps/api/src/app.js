@@ -3,10 +3,10 @@ import { HEALTH_PATH } from '@bugnary/shared';
 import { authRouter } from './routes/auth.js';
 import { sessionsRouter } from './routes/sessions.js';
 
-export function createApp(jwtSecret, enqueue) {
+export function createApp(jwtSecret, enqueue, notify) {
   const app = express();
   app.disable('x-powered-by');
-  app.use('/api/sessions', sessionsRouter(jwtSecret, enqueue));
+  app.use('/api/sessions', sessionsRouter(jwtSecret, enqueue, notify));
   app.use(express.json());
 
   app.get(HEALTH_PATH, (_req, res) => {

@@ -95,7 +95,7 @@ settings. Starting the worker also processes existing queued sessions.
 
 Each worker handles one job at a time. It loads the code and input from
 MongoDB and passes them to the sandbox without database, Redis or JWT
-credentials. Poll the session endpoint for progress. A successful submission
+credentials. A successful submission
 moves from `queued` through `compiling` and `running` to `done`. A job can
 also end in `compile_error`, `unsupported`, `timeout` or `runtime_error`.
 Output limit errors count as runtime errors. Error text is capped at 500
@@ -110,6 +110,33 @@ Only the final attempt's chunks are visible. Retries replace partial results.
 Run `npm test` for both API and worker tests. These use temporary databases
 and queues on the local services. The worker tests require the sandbox image.
 Run the sandbox and tracer suites separately using the commands below.
+
+### Live session updates
+
+With the API and worker running, open a third terminal in the repository root.
+Run `npm run demo` to register a fresh test account, submit a C++17 sum,
+print live statuses and fetch the final session and first trace chunk. Each
+run leaves a test account and session in the configured database. The script
+uses the local API port and keeps credentials out of its output.
+
+Connect a Socket.IO client to the API origin with `auth: { token }` using
+the JWT from registration or login. Connect before submitting and listen
+for `session:status`. The queued event can precede the POST response. Match
+events by `sessionId`. A typical event looks like this.
+
+```json
+{"sessionId":"65b10b4ad011c933a47cb280","status":"running","error":null}
+```
+
+The server verifies the account, assigns its private room and disconnects
+at token expiry. The API sends the initial queued state after saving the
+session. The worker publishes transitions through Redis Pub/Sub after each
+MongoDB update. The API looks up the owner before forwarding each event.
+Errors are null or at most 500 characters.
+
+Live events are not replayed. After reconnecting, use the authenticated
+session GET to refresh the current state and the trace GET for stored events.
+Use a fresh login if the token expired.
 
 ## Standalone Docker sandbox
 

@@ -2,10 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import request from 'supertest';
+import { io } from 'socket.io-client';
+import { once } from 'node:events';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { CHUNK_SIZE, LOCAL_REDIS_URL, MAX_ERROR_LENGTH } from '@bugnary/shared';
 import { Session, TraceChunk } from '@bugnary/shared/models';
-import { createApp } from '../../api/src/app.js';
+import { createApiServer } from '../../api/src/socket.js';
 import { User } from '../../api/src/models/User.js';
 import { createSessionQueue } from '../../api/src/queues/sessions.js';
 import { runJob } from '../../../sandbox/runner.js';
@@ -15,7 +17,7 @@ const secret = randomBytes(32);
 const database = 'bugnary_worker_test_' + randomUUID().replaceAll('-', '');
 const code = '#include <iostream>\nint main(){int n; std::cin>>n; int sum=0; for(int i=0;i<n;i++) sum+=i;}';
 const sandbox = vi.fn(runJob);
-let producer, worker, api, owner, other;
+let producer, worker, api, owner, other, live, url;
 
 async function account(name) {
   const user = await User.create({
@@ -32,13 +34,19 @@ beforeAll(async () => {
   other = await account('other');
   producer = createSessionQueue(LOCAL_REDIS_URL, database);
   await producer.queue.waitUntilReady();
-  api = request(createApp(secret, producer.enqueue));
+  live = createApiServer(secret, producer);
+  await live.ready;
+  live.server.listen(0, '127.0.0.1');
+  await once(live.server, 'listening');
+  url = 'http://127.0.0.1:' + live.server.address().port;
+  api = request(live.server);
   worker = await createWorker({ name: database, sandbox });
   await worker.waitUntilReady();
 }, 20000);
 
 afterAll(async () => {
   await worker?.close();
+  await live?.io.close();
   if (producer?.connection.status === 'ready' && producer.queue.name === database)
     await producer.queue.obliterate({ force: true });
   await producer?.queue.close();
@@ -72,6 +80,48 @@ async function finish(id, status) {
   }
   return res.body;
 }
+
+function client(token, userId) {
+  return io(url, { auth: { token, userId }, reconnection: false, autoConnect: false });
+}
+
+test('Socket.IO rejects invalid credentials', async () => {
+  const socket = client('invalid');
+  try {
+    const [err] = await once(socket.connect(), 'connect_error');
+    expect(err.message).toBe('Unauthorized');
+  } finally {
+    socket.disconnect();
+  }
+});
+
+test('owner alone gets ordered updates and can fetch the session and trace after reconnect', async () => {
+  const ownerId = jwt.verify(owner.slice(7), secret).sub;
+  const a = client(owner.slice(7));
+  const b = client(other.slice(7), ownerId);
+  const received = [], leaked = [];
+  a.on('session:status', event => received.push(event));
+  b.on('session:status', event => leaked.push(event));
+  try {
+    await Promise.all([a, b].map(socket => once(socket.connect(), 'connect')));
+    b.emit('join', 'owner:' + ownerId);
+    const id = await submit(code, '2');
+    await finish(id, 'done');
+    await vi.waitFor(() => expect(received).toEqual(
+      ['queued', 'compiling', 'running', 'done'].map(status => ({ sessionId: id, status, error: null })),
+    ));
+    a.disconnect();
+    await once(a.connect(), 'connect');
+    expect((await get(id).expect(200)).body.status).toBe('done');
+    expect((await get(id, '/trace').expect(200)).body.events).toHaveLength(10);
+    await get(id, '', other).expect(404);
+    await get(id, '/trace', other).expect(404);
+    expect(leaked).toEqual([]);
+  } finally {
+    a.disconnect();
+    b.disconnect();
+  }
+}, 70000);
 
 test('queued → compiling → running → done, input forwarded and trace owner enforced', async () => {
   expect(worker.concurrency).toBe(1);

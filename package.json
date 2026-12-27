@@ -4,6 +4,7 @@
   "type": "module",
   "workspaces": ["apps/api", "apps/worker", "packages/shared"],
   "scripts": {
+    "demo": "node --env-file-if-exists=.env apps/api/scripts/demo.js",
     "start": "node --env-file-if-exists=.env apps/api/src/server.js",
     "worker": "node --env-file-if-exists=.env apps/worker/src/worker.js",
     "test": "npm test --workspace @bugnary/api && npm test --workspace @bugnary/worker"

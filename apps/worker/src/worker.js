@@ -1,19 +1,29 @@
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'bullmq';
 import mongoose from 'mongoose';
-import { LOCAL_REDIS_URL, SESSION_QUEUE } from '@bugnary/shared';
+import { Redis } from 'ioredis';
+import { LOCAL_REDIS_URL, SESSION_QUEUE, statusChannel } from '@bugnary/shared';
 import { Session, TraceChunk } from '@bugnary/shared/models';
 import { markExhausted, processSession } from './process-session.js';
 
 export async function createWorker({ url = LOCAL_REDIS_URL, name = SESSION_QUEUE, sandbox } = {}) {
   await Promise.all([Session.init(), TraceChunk.init()]);
-  const worker = new Worker(name, job => processSession(job, sandbox), {
+  const publisher = new Redis(url, { maxRetriesPerRequest: 1, commandTimeout: 2000 });
+  const unavailable = () => console.error('Session updates unavailable');
+  publisher.on('error', unavailable);
+  // Live delivery is best effort. A publish failure must never rerun user code.
+  async function publish(sessionId, { status, error = null }) {
+    await publisher.publish(statusChannel(name), JSON.stringify({ sessionId, status, error }))
+      .catch(unavailable);
+  }
+  const worker = new Worker(name, job => processSession(job, sandbox, publish), {
     concurrency: 1,
     connection: { url, maxRetriesPerRequest: null },
   });
   worker.on('error', () => console.error('Session worker unavailable'));
+  worker.once('closed', () => publisher.disconnect());
   worker.on('failed', job => {
-    markExhausted(job).catch(() => console.error('Could not finalize failed job'));
+    markExhausted(job, publish).catch(() => console.error('Could not finalize failed job'));
   });
   return worker;
 }
