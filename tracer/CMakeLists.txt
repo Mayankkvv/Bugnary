@@ -16,7 +16,23 @@ target_compile_definitions(list-functions PRIVATE CLANG_RESOURCE_DIR="${CLANG_RE
 target_link_libraries(list-functions PRIVATE clangTooling clangASTMatchers)
 
 enable_testing()
-add_test(NAME basic-functions COMMAND ${CMAKE_COMMAND}
-    -DTOOL=$<TARGET_FILE:list-functions>
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_functions.cmake"
-)
+function(check_sample sample)
+    add_test(NAME ${sample} COMMAND ${CMAKE_COMMAND}
+        -DTOOL=$<TARGET_FILE:list-functions>
+        -DSAMPLE=${sample} ${ARGN}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_functions.cmake"
+    )
+endfunction()
+
+check_sample(basic)
+check_sample(valid)
+check_sample(pointer -DKIND=pointer -DLINE=2)
+check_sample(class -DKIND=class -DLINE=2)
+check_sample(struct -DKIND=struct -DLINE=2)
+check_sample(template -DKIND=template -DLINE=1)
+check_sample(thread -DKIND=thread -DLINE=4)
+check_sample(file "-DKIND=file access" -DLINE=3)
+check_sample(network "-DKIND=network access" -DLINE=3)
+check_sample(map -DKIND=map -DLINE=2)
+check_sample(set -DKIND=set -DLINE=2)
+check_sample(mixed)
