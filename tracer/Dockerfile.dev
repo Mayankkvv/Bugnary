@@ -1,0 +1,14 @@
+FROM ubuntu:24.04
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        clang-18 \
+        cmake \
+        g++ \
+        libclang-18-dev \
+        llvm-18-dev \
+        make \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PATH="/usr/lib/llvm-18/bin:${PATH}"
+WORKDIR /workspace
