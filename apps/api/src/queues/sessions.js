@@ -1,9 +1,10 @@
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 
-export const LOCAL_REDIS_URL = 'redis://127.0.0.1:16379';
+import { LOCAL_REDIS_URL, SESSION_QUEUE } from '@bugnary/shared';
+export { LOCAL_REDIS_URL };
 
-export function createSessionQueue(url = LOCAL_REDIS_URL, name = 'bugnary-sessions') {
+export function createSessionQueue(url = LOCAL_REDIS_URL, name = SESSION_QUEUE) {
   const connection = new Redis(url, {
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
@@ -20,7 +21,9 @@ export function createSessionQueue(url = LOCAL_REDIS_URL, name = 'bugnary-sessio
     async enqueue(sessionId) {
       // BullMQ can otherwise wait indefinitely for its first connection.
       if (connection.status !== 'ready') throw new Error('Redis is unavailable');
-      await queue.add('session', { sessionId }, { jobId: sessionId });
+      await queue.add('session', { sessionId }, {
+        jobId: sessionId, attempts: 2, backoff: { type: 'fixed', delay: 1000 },
+      });
     },
   };
 }

@@ -5,12 +5,13 @@ A debugger that shows why a C++ submission gives a wrong answer.
 ## Bugnary API
 
 Use Node.js 22.12+, 24.x or 26+, npm and Docker Compose. Run these commands
-from the repository root. The npm workspaces are `apps/api` and `packages/shared`.
+from the repository root. The npm workspaces are `apps/api`, `apps/worker`
+and `packages/shared`.
 
 ```sh
 npm ci
 docker compose up -d --wait mongo redis
-npm test
+npm test --workspace @bugnary/api
 ```
 
 MongoDB listens on `127.0.0.1:27017` only. The named volume
@@ -60,7 +61,7 @@ credentials or missing, invalid or expired bearer tokens return 401.
 
 ### Sessions
 
-Send a bearer token with both requests. The API gets the owner from the
+Send a bearer token with every request. The API gets the owner from the
 verified token. It rejects client-supplied `userId`, `status` and other
 unknown fields.
 
@@ -68,6 +69,7 @@ unknown fields.
 | --- | --- |
 | `POST /api/sessions` | HTTP 201 with `id` and status `queued` |
 | `GET /api/sessions/:id` | HTTP 200 with `id`, `status` and `error`. Other users' sessions and missing IDs both return 404. |
+| `GET /api/sessions/:id/trace?chunk=0` | HTTP 200 with `index` and up to 250 ordered `events` for the owner. |
 
 Send a JSON object with `site` (`web`, `leetcode` or `codeforces`), nonblank
 `code` and string `input` (which can be empty). Optional fields are
@@ -83,8 +85,31 @@ do not use this quota. Restarting the process resets its counters.
 The API saves the session in MongoDB before adding a job to the BullMQ
 `bugnary-sessions` queue. Job data contains only `sessionId`. A queue failure
 marks the session `failed` and returns HTTP 503 with its ID and a generic error.
-There is no worker yet. Queued submissions remain stored without compilation
-or execution.
+
+### Running the worker
+
+Build the images in the sandbox section below. With MongoDB and Redis running,
+start the API with `npm start` and run `npm run worker` in a second terminal
+from the repository root. Both processes use the same MongoDB and Redis
+settings. Starting the worker also processes existing queued sessions.
+
+Each worker handles one job at a time. It loads the code and input from
+MongoDB and passes them to the sandbox without database, Redis or JWT
+credentials. Poll the session endpoint for progress. A successful submission
+moves from `queued` through `compiling` and `running` to `done`. A job can
+also end in `compile_error`, `unsupported`, `timeout` or `runtime_error`.
+Output limit errors count as runtime errors. Error text is capped at 500
+characters. BullMQ retries infrastructure failures once after one second.
+A second failure marks the session `failed`.
+
+For `done` or `runtime_error`, fetch chunks starting at zero (the default).
+Increment the index until a chunk is missing. Missing chunks, pending traces
+and other users' traces return 404. Invalid chunk parameters return 400.
+Only the final attempt's chunks are visible. Retries replace partial results.
+
+Run `npm test` for both API and worker tests. These use temporary databases
+and queues on the local services. The worker tests require the sandbox image.
+Run the sandbox and tracer suites separately using the commands below.
 
 ## Standalone Docker sandbox
 

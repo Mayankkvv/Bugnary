@@ -31,7 +31,11 @@ class LimitReached extends Error {}
 // on stdin. Count stdout and stderr together before retaining each chunk.
 function docker(args, { stdin = '', ms = 10000, bytes = 256 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', args, { shell: false, windowsHide: true });
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (/^(MONGO|REDIS|JWT)/i.test(key)) delete env[key];
+    }
+    const child = spawn('docker', args, { env, shell: false, windowsHide: true });
     const out = [], err = [];
     let finished = false;
     function stop(error) {
@@ -71,6 +75,10 @@ async function control(args) {
 }
 
 async function verify(name) {
+  const variables = JSON.parse(await control(['inspect', '--format={{json .Config.Env}}', name]));
+  if (variables.some(entry => /^(MONGO|REDIS|JWT)/i.test(entry))) {
+    throw new Error('Unexpected sandbox environment');
+  }
   const info = JSON.parse(await control(['inspect', '--format={{json .HostConfig}}', name]));
   if (info.NetworkMode !== 'none' || !info.ReadonlyRootfs || info.Binds?.length ||
       info.Mounts?.length || info.Privileged || info.Devices?.length ||

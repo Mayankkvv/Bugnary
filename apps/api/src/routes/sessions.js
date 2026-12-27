@@ -1,8 +1,8 @@
 import { json, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { createSessionSchema, sessionIdSchema } from '@bugnary/shared';
+import { createSessionSchema, sessionIdSchema, traceQuerySchema } from '@bugnary/shared';
 import { requireAuth } from '../middleware/auth.js';
-import { Session } from '../models/Session.js';
+import { Session, TraceChunk } from '@bugnary/shared/models';
 
 export const CREATE_LIMIT = 10;
 
@@ -46,6 +46,23 @@ export function sessionsRouter(secret, enqueue) {
       .select('status error');
     if (!session) return res.status(404).json({ error: 'Session not found' });
     res.json({ id: session.id, status: session.status, error: session.error });
+  });
+
+  router.get('/:id/trace', async (req, res) => {
+    const id = sessionIdSchema.safeParse(req.params.id);
+    const query = traceQuerySchema.safeParse(req.query);
+    if (!id.success || !query.success) return res.status(400).json({ error: 'Invalid trace request' });
+    const owner = await Session.findOne({
+      _id: id.data, userId: req.user._id, status: { $in: ['done', 'runtime_error'] },
+    }).select('_id __v').lean();
+    if (owner) {
+      const chunk = await TraceChunk.findOne({
+        sessionId: owner._id, generation: owner.__v, index: query.data.chunk,
+      })
+        .select('-_id index events').lean();
+      if (chunk) return res.json(chunk);
+    }
+    res.status(404).json({ error: 'Trace not found' });
   });
 
   return router;

@@ -6,7 +6,7 @@ import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { createApp } from '../src/app.js';
-import { Session } from '../src/models/Session.js';
+import { Session } from '@bugnary/shared/models';
 import { User } from '../src/models/User.js';
 import { createSessionQueue, LOCAL_REDIS_URL } from '../src/queues/sessions.js';
 import { CREATE_LIMIT } from '../src/routes/sessions.js';

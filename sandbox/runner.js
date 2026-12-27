@@ -7,7 +7,7 @@ const compiler = [
   '/opt/bugnary/libtrace-runtime.a', '-lLLVM-18', '-o', '/tmp/program',
 ];
 
-export async function runJob({ code, input = '' }, limits = {}) {
+export async function runJob({ code, input = '' }, limits = {}, onRunning = async () => {}) {
   if (typeof code !== 'string' || typeof input !== 'string' ||
       Buffer.byteLength(code) > 65536 || Buffer.byteLength(input) > 262144)
     throw new RangeError('Invalid source or input size');
@@ -24,6 +24,7 @@ export async function runJob({ code, input = '' }, limits = {}) {
     const built = await compile(compiler, rewrite.out);
     if (built.code !== 0) return { status: 'compile_error', error: built.err.toString() };
 
+    await onRunning();
     const result = await run(['/tmp/program'], input);
     if (result.code === 137) {
       const events = await read('/sys/fs/cgroup/memory.events', 4096);

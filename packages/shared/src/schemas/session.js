@@ -24,3 +24,10 @@ export const createSessionSchema = z.strictObject({
 });
 
 export const sessionIdSchema = z.string().regex(/^[a-f\d]{24}$/i);
+export const traceQuerySchema = z.strictObject({
+  chunk: z.string().regex(/^(0|[1-9]\d{0,8})$/).default('0').transform(Number),
+});
+export const SESSION_QUEUE = 'bugnary-sessions';
+export const LOCAL_REDIS_URL = 'redis://127.0.0.1:16379';
+export const CHUNK_SIZE = 250;
+export const MAX_ERROR_LENGTH = 500;

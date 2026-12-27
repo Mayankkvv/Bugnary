@@ -1,0 +1,19 @@
+{
+  "name": "@bugnary/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bugnary/shared": "*",
+    "bullmq": "6.9.3",
+    "ioredis": "6.2.0",
+    "mongoose": "9.13.6"
+  },
+  "devDependencies": {
+    "jsonwebtoken": "9.0.3",
+    "supertest": "7.3.2",
+    "vitest": "5.1.2"
+  }
+}

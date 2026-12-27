@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { SESSION_SITES, SESSION_STATES } from '@bugnary/shared';
+import { SESSION_SITES, SESSION_STATES, MAX_ERROR_LENGTH } from './schemas/session.js';
 
 const sessionSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
@@ -10,8 +10,17 @@ const sessionSchema = new mongoose.Schema({
   input: { type: String, default: '' },
   expected: String,
   status: { type: String, enum: SESSION_STATES, default: 'queued', required: true },
-  error: { type: String, default: null },
+  error: { type: String, default: null, maxlength: MAX_ERROR_LENGTH },
   createdAt: { type: Date, default: Date.now, immutable: true },
 });
 
 export const Session = mongoose.model('Session', sessionSchema);
+
+const traceSchema = new mongoose.Schema({
+  sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  index: { type: Number, required: true, min: 0 },
+  generation: { type: Number, required: true },
+  events: { type: [mongoose.Schema.Types.Mixed], required: true },
+}, { versionKey: false });
+traceSchema.index({ sessionId: 1, index: 1 }, { unique: true });
+export const TraceChunk = mongoose.model('TraceChunk', traceSchema);
