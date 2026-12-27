@@ -18,5 +18,5 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
     --mount "type=bind,src=$($file.FullName),dst=/submission.cpp,readonly" `
     --mount "type=bind,src=$stdinPath,dst=/input.txt,readonly" `
     --mount "type=bind,src=$out,dst=/out" bugnary-scalar
-if ($LASTEXITCODE) { throw "Trace command failed ($LASTEXITCODE)" }
+if ($LASTEXITCODE) { throw "Trace command failed ($LASTEXITCODE). Check $out for trace.jsonl" }
 Write-Host "Rewritten copy and trace: $out"

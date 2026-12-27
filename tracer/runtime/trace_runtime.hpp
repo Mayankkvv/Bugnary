@@ -3,8 +3,10 @@
 #include <cstdint>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <variant>
@@ -37,13 +39,63 @@ public:
                 bool value, std::initializer_list<Ref> reads = {}, Step controlledBy = 0);
     bool truncated() const { return overflow; }
 
+    template<class Sequence>
+    void initialize(unsigned line, Ref target, const Sequence &items,
+                    std::size_t first = 0, std::initializer_list<Ref> reads = {}) {
+        initializedSequences.emplace(target.frame, target.declaration);
+        for (auto i = first; i < std::size(items) && !overflow; ++i) {
+            target.index = static_cast<int>(i);
+            write(line, target, items[i], reads);
+        }
+    }
+
+    template<class Sequence>
+    int &slot(Sequence &items, int index, Ref ref, unsigned line, bool needsValue) {
+        ref.index = index;
+        if (index < 0 || static_cast<std::size_t>(index) >= std::size(items))
+            stop(line, ref, "out_of_bounds");
+        if (needsValue && !lastWrite.count(ref.key()) &&
+            !initializedSequences.count({ref.frame, ref.declaration}))
+            stop(line, ref, "uninitialized_read");
+        return items[index];
+    }
+
+    int recordRead(int value, int index, Ref ref, unsigned line) {
+        ref.index = index;
+        emit(line, ref.frame, ref.label(), value, {ref}, 0, "read");
+        return value;
+    }
+
+    template<class Sequence>
+    int read(Sequence &items, int index, Ref ref, unsigned line) {
+        return recordRead(slot(items, index, ref, line, true), index, ref, line);
+    }
+
+    // C++17 sequences the RHS before the LHS even for overloaded +=.
+    // Keep the captured old value so the update never reloads it.
+    struct Update {
+        int &destination;
+        int previous;
+        template<class T> void operator+=(T rhs) {
+            destination = previous + rhs;
+        }
+    };
+
+    template<class Sequence>
+    Update update(Sequence &items, int index, Ref ref, unsigned line) {
+        int &item = slot(items, index, ref, line, true);
+        return {item, recordRead(item, index, ref, line)};
+    }
+
 private:
     Step emit(unsigned line, unsigned frame, const std::string &target,
               const Value &value, std::initializer_list<Ref> reads,
-              Step controlledBy, const Ref *written);
+              Step controlledBy, const char *type);
+    [[noreturn]] void stop(unsigned line, const Ref &ref, const char *warning);
 
     std::ofstream file;
     std::map<decltype(Ref{}.key()), Step> lastWrite;
+    std::set<std::pair<unsigned, unsigned>> initializedSequences;
     Step count = 0;
     bool overflow = false;
 };

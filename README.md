@@ -94,8 +94,30 @@ integer input. Failed extraction stops the run to avoid logging an unset
 value. A declaration without an initializer gets a write event only when
 it receives a value. Each event refers to the original source line.
 
-Use plain `#include <iostream>` or `#include <bits/stdc++.h>`. Preprocessing
-is restricted, and `bugnaryLog` is reserved. Arrays, loops, conditions,
-helper functions, increments and nested assignments are outside this step.
+Use plain includes for `<iostream>`, `<vector>` or `<bits/stdc++.h>`.
+Preprocessing is restricted. Local names beginning with `bugnary` are reserved.
+Loops, conditions, increments and nested assignments are unsupported.
 Arithmetic must be defined for the supplied input. This command does not
 diagnose overflow or division by zero.
+
+## Trace one-dimensional arrays and vectors
+
+```powershell
+./tracer/run.ps1 -Source tests/samples/arrays.cpp
+```
+
+The sample prints `12`. It copies `b[i] + 1` into `a[i]` and then adds `x`
+with `+=`. Read events link to the last write of that element. The update
+records both the old value and the new write. Each subscript evaluates its
+index once, so the two uses of `i` in the copy produce two dependencies.
+
+Use local fixed-size `int` arrays or `std::vector<int>` with integer indices.
+The rewriter supports initializer lists and vector size/fill constructors.
+An index may call a parameterless helper defined before main that optionally
+prints a marker and returns an integer literal. General function calls,
+nested subscripts and `a[i++]` are rejected with a source line.
+
+Before an invalid access, the runtime saves a warning with the original line
+and element name. Its value is `out_of_bounds` or `uninitialized_read`.
+Both stop execution with status 3. The runner reports the output directory
+so you can inspect the partial trace.

@@ -1,4 +1,5 @@
 #include "trace_runtime.hpp"
+#include <cstdlib>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -16,17 +17,26 @@ Runtime::Runtime(const std::string &path) {
 
 Step Runtime::write(unsigned line, const Ref &target, Value value,
                     std::initializer_list<Ref> reads, Step controlledBy) {
-    return emit(line, target.frame, target.label(), value, reads, controlledBy, &target);
+    auto step = emit(line, target.frame, target.label(), value, reads, controlledBy, "write");
+    // Keep initialization checks working even after the trace limit.
+    lastWrite[target.key()] = step;
+    return step;
 }
 
 Step Runtime::branch(unsigned line, unsigned frame, const std::string &condition,
                      bool value, std::initializer_list<Ref> reads, Step controlledBy) {
-    return emit(line, frame, condition, value, reads, controlledBy, nullptr);
+    return emit(line, frame, condition, value, reads, controlledBy, "branch");
+}
+
+void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
+    emit(line, ref.frame, ref.label(), std::string(warning), {}, 0, "warning");
+    file.flush();
+    std::exit(3);
 }
 
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
                    const Value &value, std::initializer_list<Ref> reads,
-                   Step controlledBy, const Ref *written) {
+                   Step controlledBy, const char *type) {
     if (count == limit) {
         if (!overflow) {
             // Replace the final "}\n" only when a real event is dropped.
@@ -49,7 +59,7 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
 
     const Step step = count + 1;
     json::Object event{
-        {"step", step}, {"type", written ? "write" : "branch"},
+        {"step", step}, {"type", type},
         {"line", line}, {"frame", frame}, {"target", target},
         {"value", std::visit([](const auto &v) { return json::Value(v); }, value)},
         {"reads", std::move(dependencies)},
@@ -58,9 +68,6 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
     std::string encoded;
     llvm::raw_string_ostream(encoded) << json::Value(std::move(event));
     file << encoded << '\n';
-    // Resolve reads before updating the target, including for x = x + 1.
-    if (written)
-        lastWrite[written->key()] = step;
     count = step;
     return step;
 }
