@@ -36,3 +36,23 @@ check_sample(network "-DKIND=network access" -DLINE=3)
 check_sample(map -DKIND=map -DLINE=2)
 check_sample(set -DKIND=set -DLINE=2)
 check_sample(mixed)
+
+add_library(trace-runtime runtime/trace_runtime.cpp)
+target_compile_features(trace-runtime PUBLIC cxx_std_17)
+target_include_directories(trace-runtime PUBLIC runtime)
+target_include_directories(trace-runtime SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_link_libraries(trace-runtime PRIVATE LLVM)
+
+add_executable(prefix-sum ../tests/samples/prefix_sum.cpp)
+target_link_libraries(prefix-sum PRIVATE trace-runtime)
+
+add_test(NAME prefix-trace COMMAND ${CMAKE_COMMAND}
+    -DSAMPLE=$<TARGET_FILE:prefix-sum>
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_trace.cmake"
+)
+add_executable(runtime-tests ../tests/runtime_tests.cpp)
+target_include_directories(runtime-tests SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_link_libraries(runtime-tests PRIVATE trace-runtime LLVM)
+foreach(mode identity exact overflow)
+    add_test(NAME runtime-${mode} COMMAND runtime-tests ${mode})
+endforeach()
