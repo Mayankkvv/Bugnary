@@ -204,6 +204,33 @@ Use **Edit submission** to change the draft and **Back to trace** to return
 to the same event in the original submitted code. Submitting another job
 replaces that trace. Reloading the page clears the current submission view.
 
+### Inspecting variables
+
+The Variables panel shows the state immediately after the selected event.
+It replays writes through that position, so stepping backward removes later
+changes. Blue marks reads, green marks writes and a split background marks
+both. A question mark means the value is unknown or uninitialized. A real
+zero, including an implicit C++ zero initializer, appears as `0` once recorded.
+
+The label beside each name shows the first recorded line and the
+`frame:declaration` pair. Each pair has independent storage, including when
+names match. The trace has no scope-exit events, so a variable's last value
+remains visible after its block ends. Repeating an uninitialized declaration
+resets it to unknown. Arrays and vectors show zero-based indices, 12 per
+page. The panel opens at an accessed index and links to other accessed pages.
+For truncated traces the panel only reconstructs state up to the last event.
+
+Try [the variable sample](tests/samples/variable_state.cpp) with empty input.
+At step 14 the two variables named `x` hold 2 and 9. The update reads and
+writes `a[1]`, changing it from 2 to 4.
+
+If upgrading from an older tracer, rebuild the runtime from the repository
+root and submit again. Old traces lack the identity and size metadata.
+
+```powershell
+docker build --network none -t bugnary-sandbox:step12 -f sandbox/Dockerfile .
+```
+
 Run just the component tests or check the production build with
 
 ```powershell
@@ -370,8 +397,11 @@ The rewriter accepts a single parameterless `main`, nested blocks, ordinary
 local `int` declarations, simple assignments and side-effect-free integer
 arithmetic. It supports basic `std::cin` and `std::cout` chains. Use valid
 integer input. Failed extraction stops the run to avoid logging an unset
-value. A declaration without an initializer gets a write event only when
-it receives a value. Each event refers to the original source line.
+value. Uninitialized declarations and empty vectors emit a `declare` event
+with a null value. This does not create a last-write link. A write or read
+identifies its storage by frame, declaration ID and optional element index.
+Sequence kind and size are stored on the first element write or the
+`declare` event. Each event refers to the original source line.
 
 Use plain includes for `<iostream>`, `<vector>` or `<bits/stdc++.h>`.
 Preprocessing is restricted. Local names beginning with `bugnary` are reserved.

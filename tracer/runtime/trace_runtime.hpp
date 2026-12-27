@@ -25,6 +25,9 @@ struct Ref {
     unsigned declaration;
     std::string name;
     std::optional<int> index = std::nullopt;
+    // Only the first event of a sequence carries its shape.
+    std::optional<std::size_t> size = std::nullopt;
+    bool vector = false;
 
     auto key() const { return std::make_tuple(frame, declaration, index); }
     std::string label() const;
@@ -60,7 +63,7 @@ public:
     int change(unsigned line, Ref ref, int &value, int delta, bool postfix);
     bool check(unsigned line, const std::string &condition, Step &step, bool result);
     void resetSequence(const Ref &ref);
-    void resetScalar(const Ref &ref) { lastWrite.erase(ref.key()); }
+    void declare(unsigned line, const Ref &ref);
     int checked(const int &value, const Ref &ref, unsigned line) {
         if (!lastWrite.count(ref.key())) stop(line, ref, "uninitialized_read");
         return value;
@@ -92,9 +95,25 @@ public:
         }
     }
 
+    // Record the shape alongside the first element write. Never inspect
+    // storage for an uninitialized array or an empty vector.
+    template<class Sequence>
+    void beginSequence(unsigned line, Ref ref, const Sequence &items, bool initialized,
+                       std::initializer_list<Ref> reads = {}) {
+        resetSequence(ref);
+        ref.size = std::size(items);
+        ref.vector = !std::is_array_v<Sequence>;
+        if (!initialized || !*ref.size) {
+            declare(line, ref);
+            return;
+        }
+        ref.index = 0;
+        write(line, ref, items[0], reads);
+    }
+
     template<class Sequence>
     void initialize(unsigned line, Ref target, const Sequence &items,
-                    std::size_t first = 0, std::initializer_list<Ref> reads = {}) {
+                    std::size_t first, std::initializer_list<Ref> reads = {}) {
         initializedSequences.emplace(target.frame, target.declaration);
         for (auto i = first; i < std::size(items) && !overflow; ++i) {
             target.index = static_cast<int>(i);
@@ -115,7 +134,7 @@ public:
 
     int recordRead(int value, int index, Ref ref, unsigned line) {
         ref.index = index;
-        emit(line, ref.frame, ref.label(), value, {dependency(ref)}, 0, "read");
+        emit(line, ref.frame, ref.label(), value, {dependency(ref)}, 0, "read", &ref);
         return value;
     }
 
@@ -151,14 +170,14 @@ public:
 
 private:
     struct Dependency {
-        std::string label;
+        Ref ref;
         Step from;
     };
     Dependency dependency(const Ref &ref) const;
     std::vector<Dependency> dependencies(std::initializer_list<Ref> refs) const;
     Step emit(unsigned line, unsigned frame, const std::string &target,
               const Value &value, const std::vector<Dependency> &reads,
-              Step controlledBy, const char *type);
+              Step controlledBy, const char *type, const Ref *identity = nullptr);
     [[noreturn]] void stop(unsigned line, const Ref &ref, const char *warning);
 
     std::ofstream file;

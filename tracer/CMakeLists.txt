@@ -75,7 +75,7 @@ foreach(sample scalars shadow unsafe)
     )
 endforeach()
 
-foreach(sample arrays index_call bounds_read bounds_write uninitialized uninitialized_update)
+foreach(sample arrays variable_state index_call bounds_read bounds_write uninitialized uninitialized_update)
     add_test(NAME rewrite-${sample} COMMAND ${CMAKE_COMMAND}
         -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
         -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}

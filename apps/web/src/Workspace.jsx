@@ -4,6 +4,7 @@ import { request } from './api.js';
 import { active, useSession } from './useSession.js';
 import CodeViewer from './components/CodeViewer.jsx';
 import Timeline from './components/Timeline.jsx';
+import VariablePanel from './components/VariablePanel.jsx';
 
 const labels = {
   queued: 'Queued', compiling: 'Compiling', running: 'Running',
@@ -32,7 +33,10 @@ function Result({ job, issue, retry, edit, index, select }) {
           : events.length + (events.length === 1 ? ' event' : ' events')}</span>}
       <button onClick={edit}>Edit submission</button>
     </div>
-    <CodeViewer code={job.code} line={events?.[index]?.line} />
+    <div className={events?.length ? 'inspection' : undefined}>
+      <CodeViewer code={job.code} line={events?.[index]?.line} />
+      {events?.length > 0 && <VariablePanel events={events} index={index} />}
+    </div>
     {events && <Timeline events={events} index={index} select={select} />}
   </section>;
 }

@@ -5,7 +5,7 @@ function details(event) {
   const warning = event.warning ?? (event.type === 'warning' ? event.value : null);
   return [
     ['Step', event.step], ['Type', event.type], ['Line', event.line],
-    ['Target', event.target], ['Value', event.value], ['Warning', warning],
+    ['Target', event.target], ['Value', event.value ?? '?'], ['Warning', warning],
   ];
 }
 
@@ -29,7 +29,7 @@ export default function Timeline({ events, index, select }) {
   if (!event) return <p className="notice">No trace events were recorded.</p>;
   return <section className="timeline" aria-label="Trace timeline">
     {events[last].truncated && <p className="notice truncated">
-      <TriangleAlert size={17} />Trace truncated. Only the first {events.length} events are available.
+      <TriangleAlert size={17} />Trace truncated. Variable state is shown only up to the last recorded event (step {events[last].step}).
     </p>}
     <div className="transport">
       <div className="controls">

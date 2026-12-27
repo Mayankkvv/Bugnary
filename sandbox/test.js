@@ -27,9 +27,12 @@ const checks = [
     const result = await runJob({ code: sample, input: '2 7' });
     assert.equal(result.status, 'done');
     assert.equal(result.output, '9\n');
-    assert.equal(result.trace.length, 4);
+    assert.equal(result.trace.length, 6);
+    assert.equal(result.trace[0].type, 'declare');
+    assert.equal(result.trace[0].value, null);
+    assert.equal(result.trace[0].declaration, result.trace[2].declaration);
     assert.equal(result.trace.at(-1).value, 9);
-    return 'output 9, four events';
+    return 'output 9, two declarations and four writes';
   }],
   ['compile error', async () => {
     const result = await runJob({ code: 'int main( {' });

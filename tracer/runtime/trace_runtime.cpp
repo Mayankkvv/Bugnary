@@ -26,7 +26,7 @@ Runtime::Runtime(const std::string &path) {
 
 Runtime::Dependency Runtime::dependency(const Ref &ref) const {
     auto it = lastWrite.find(ref.key());
-    return {ref.label(), it == lastWrite.end() ? 0 : it->second};
+    return {ref, it == lastWrite.end() ? 0 : it->second};
 }
 
 std::vector<Runtime::Dependency> Runtime::dependencies(std::initializer_list<Ref> refs) const {
@@ -37,7 +37,7 @@ std::vector<Runtime::Dependency> Runtime::dependencies(std::initializer_list<Ref
 
 Step Runtime::write(unsigned line, const Ref &target, Value value,
                     std::initializer_list<Ref> reads, Step controlledBy) {
-    auto step = emit(line, target.frame, target.label(), value, dependencies(reads), controlledBy, "write");
+    auto step = emit(line, target.frame, target.label(), value, dependencies(reads), controlledBy, "write", &target);
     // Keep initialization checks working even after the trace limit.
     lastWrite[target.key()] = step;
     return step;
@@ -64,6 +64,11 @@ bool Runtime::check(unsigned line, const std::string &condition, Step &step, boo
     return result;
 }
 
+void Runtime::declare(unsigned line, const Ref &ref) {
+    lastWrite.erase(ref.key());
+    emit(line, ref.frame, ref.label(), std::string{}, {}, 0, "declare", &ref);
+}
+
 void Runtime::resetSequence(const Ref &ref) {
     initializedSequences.erase({ref.frame, ref.declaration});
     auto it = lastWrite.lower_bound(ref.key());
@@ -73,14 +78,14 @@ void Runtime::resetSequence(const Ref &ref) {
 }
 
 void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
-    emit(line, ref.frame, ref.label(), std::string(warning), {}, 0, "warning");
+    emit(line, ref.frame, ref.label(), std::string(warning), {}, 0, "warning", &ref);
     file.flush();
     std::exit(3);
 }
 
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
                    const Value &value, const std::vector<Dependency> &reads,
-                   Step controlledBy, const char *type) {
+                   Step controlledBy, const char *type, const Ref *identity) {
     if (count == eventLimit) {
         if (!overflow) {
             // Replace the final "}\n" only when a real event is dropped.
@@ -95,10 +100,12 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
     if (!controlledBy) controlledBy = active;
     json::Array dependencies;
     for (const auto &read : reads) {
-        dependencies.emplace_back(json::Object{
-            {"ref", read.label},
+        json::Object operand{
+            {"ref", read.ref.label()}, {"frame", read.ref.frame}, {"declaration", read.ref.declaration},
             {"fromStep", read.from ? json::Value(read.from) : json::Value(nullptr)}
-        });
+        };
+        if (read.ref.index) operand["index"] = *read.ref.index;
+        dependencies.emplace_back(std::move(operand));
     }
 
     const Step step = count + 1;
@@ -109,6 +116,15 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         {"reads", std::move(dependencies)},
         {"controlledBy", controlledBy ? json::Value(controlledBy) : json::Value(nullptr)}
     };
+    if (identity && identity->declaration) {
+        event["declaration"] = identity->declaration;
+        if (identity->index) event["index"] = *identity->index;
+        if (identity->size) {
+            event["size"] = *identity->size;
+            event["kind"] = identity->vector ? "vector" : "array";
+        }
+    }
+    if (std::string_view(type) == "declare") event["value"] = nullptr;
     std::string encoded;
     llvm::raw_string_ostream(encoded) << json::Value(std::move(event));
     file << encoded << '\n';

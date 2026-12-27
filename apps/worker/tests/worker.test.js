@@ -113,7 +113,7 @@ test('owner alone gets ordered updates and can fetch the session and trace after
     a.disconnect();
     await once(a.connect(), 'connect');
     expect((await get(id).expect(200)).body.status).toBe('done');
-    expect((await get(id, '/trace').expect(200)).body.events).toHaveLength(10);
+    expect((await get(id, '/trace').expect(200)).body.events).toHaveLength(11);
     await get(id, '', other).expect(404);
     await get(id, '/trace', other).expect(404);
     expect(leaked).toEqual([]);
@@ -141,10 +141,11 @@ test('queued → compiling → running → done, input forwarded and trace owner
   const second = (await get(id, '/trace?chunk=1').expect(200)).body;
   expect(first.index).toBe(0);
   expect(first.events).toHaveLength(CHUNK_SIZE);
-  expect(first.events[0]).toMatchObject({ target: 'n', value: 100 });
+  expect(first.events[0]).toMatchObject({ type: 'declare', target: 'n', declaration: 1, value: null });
+  expect(first.events[1]).toMatchObject({ type: 'write', target: 'n', declaration: 1, value: 100 });
   expect(second.index).toBe(1);
   expect(second.events[0].step).toBe(CHUNK_SIZE + 1);
-  expect(second.events.at(-1)).toMatchObject({ step: 304, type: 'branch', value: false });
+  expect(second.events.at(-1)).toMatchObject({ step: 305, type: 'branch', value: false });
   await get(id, '/trace?chunk=2').expect(404);
   await get(id, '/trace?chunk=-1').expect(400);
   await get(id, '/trace?chunk=0', other).expect(404);
@@ -184,7 +185,7 @@ test('automatic retry after interrupted trace persistence leaves exactly one set
     const chunks = await TraceChunk.find({ sessionId: id }).sort('index').lean();
     expect(chunks.map(c => c.index)).toEqual([0, 1]);
     expect(chunks.flatMap(c => c.events.map(e => e.step))).toEqual(
-      Array.from({ length: 304 }, (_, i) => i + 1));
+      Array.from({ length: 305 }, (_, i) => i + 1));
   } finally {
     spy.mockRestore();
   }
@@ -225,5 +226,5 @@ test('reclaims an interrupted running session and ignores completed redelivery',
   expect(sandbox.mock.calls.length - calls).toBe(1);
   expect(await TraceChunk.countDocuments({ sessionId: id })).toBe(1);
   const chunk = await get(id, '/trace').expect(200);
-  expect(chunk.body.events.at(-1).step).toBe(10);
+  expect(chunk.body.events.at(-1).step).toBe(11);
 }, 70000);

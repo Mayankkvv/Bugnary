@@ -181,9 +181,14 @@ class Instrumenter {
     std::string sequence(const VarDecl *v) {
         const auto loc = v->getLocation();
         const Expr *init = v->getInit();
+        auto begin = [&](SourceLocation where, const Reads &reads) {
+            return "\n    bugnaryLog.beginSequence(" + std::to_string(line(where)) + ", " +
+                   ref(v) + ", " + v->getNameAsString() + (init ? ", true, " : ", false, ") +
+                   arguments(reads) + ");";
+        };
         if (!init) {
             sequences.insert(v);
-            return "\n    bugnaryLog.resetSequence(" + ref(v) + ");";
+            return begin(loc, {});
         }
         Reads fill;
         if (auto *clean = dyn_cast<ExprWithCleanups>(init)) init = clean->getSubExpr();
@@ -209,11 +214,17 @@ class Instrumenter {
             for (auto *item : list->inits()) {
                 Reads reads;
                 collect(item, reads);
-                text += log(v, item->getBeginLoc(), reads, std::to_string(first++));
+                text += first == 0 ? begin(item->getBeginLoc(), reads)
+                                   : log(v, item->getBeginLoc(), reads, std::to_string(first));
+                ++first;
             }
         }
         sequences.insert(v);
         // Includes implicit zero-fill and vector size/fill constructors.
+        if (!first) {
+            text += begin(loc, fill);
+            first = 1;
+        }
         return text + "\n    bugnaryLog.initialize(" + std::to_string(line(loc)) + ", " +
                ref(v) + ", " + v->getNameAsString() + ", " + std::to_string(first) +
                ", " + arguments(fill) + ");";
@@ -441,7 +452,8 @@ class Instrumenter {
                     collect(v->getInit(), reads);
                     text += log(v, v->getLocation(), reads);
                 } else {
-                    text += "\n    bugnaryLog.resetScalar(" + ref(v) + ");";
+                    text += "\n    bugnaryLog.declare(" + std::to_string(line(v->getLocation())) +
+                            ", " + ref(v) + ");";
                 }
                 if (sequences.count(v)) pendingSequences.insert(v);
             }
