@@ -1,4 +1,4 @@
-FROM bugtrail-dev
+FROM bugnary-dev
 WORKDIR /opt/tracer
 COPY CMakeLists.txt run.sh ./
 COPY src/ src/

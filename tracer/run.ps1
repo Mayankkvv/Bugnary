@@ -7,7 +7,7 @@ $file = Get-Item -LiteralPath $Source
 if ($file.PSIsContainer -or $file.Extension -ne '.cpp') { throw 'Expected one .cpp file' }
 
 docker build --quiet --network none -t bugnary-scalar -f "$PSScriptRoot/Dockerfile.run" $PSScriptRoot | Out-Null
-if ($LASTEXITCODE) { throw 'Cannot build runner from bugtrail-dev' }
+if ($LASTEXITCODE) { throw 'Cannot build runner from bugnary-dev' }
 
 $job = Join-Path $PSScriptRoot "../build/$([guid]::NewGuid())"
 $out = (New-Item -ItemType Directory -Path "$job/out" -Force).FullName

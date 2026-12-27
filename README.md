@@ -2,6 +2,26 @@
 
 A debugger that shows why a C++ submission gives a wrong answer.
 
+## Bugnary API
+
+Use Node.js 22.12+, 24.x or 26+ and npm. Run these commands from the repository
+root. The npm workspaces are `apps/api` and `packages/shared`.
+
+```sh
+npm ci
+npm test
+npm start
+```
+
+The API defaults to port 3000. To change it, set `PORT` in your shell or
+copy `.env.example` to `.env` at the repository root and edit the port.
+The shell value takes precedence. Keep `.env` local.
+
+Open [GET /api/health](http://localhost:3000/api/health) while the server
+is running. A healthy API returns HTTP 200 and `{"status":"ok"}`. This
+checks the API process only. Unknown routes return JSON with HTTP 404,
+and malformed JSON returns HTTP 400. Error responses omit stack traces.
+
 ## Phase 1 support
 
 The command-line tracer rewrites a copy of one C++17 file and saves a JSONL
@@ -39,12 +59,10 @@ docker run --rm -it bugnary-dev bash
 
 ## List C++17 function definitions
 
-From the repository root in PowerShell, give the development image a second
-local tag and start a shell with the project mounted read-only.
+From the repository root in PowerShell, start a shell with the project mounted read-only.
 
 ```powershell
-docker tag bugnary-dev bugtrail-dev
-docker run --rm -it -v "${PWD}:/workspace:ro" bugtrail-dev bash
+docker run --rm -it -v "${PWD}:/workspace:ro" bugnary-dev bash
 ```
 
 Inside the container, build the tool, run CTest and inspect the sample.
@@ -93,7 +111,7 @@ required before executing submissions.
 
 ## Trace local integers
 
-With Docker running and the local `bugtrail-dev` tag from above, run this
+With Docker running and the local `bugnary-dev` image from above, run this
 from the repository root in PowerShell.
 
 ```powershell
