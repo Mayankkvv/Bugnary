@@ -71,3 +71,31 @@ Each construct is reported once per line. Checks use Clang types and known
 library declarations, including file streams, `fopen` and `socket`. Indirect
 calls and unrecognised APIs can escape detection. Sandbox isolation is still
 required before executing submissions.
+
+## Trace local integers
+
+With Docker running and the local `bugtrail-dev` tag from above, run this
+from the repository root in PowerShell.
+
+```powershell
+./tracer/run.ps1 -Source tests/samples/scalars.cpp -Stdin '2 7'
+```
+
+The command builds a runner from the local image, mounts the source and input
+read-only, and rewrites, compiles and runs a copy in a fresh offline container.
+The sample prints `9`. The command displays the directory containing
+`rewritten.cpp` and `trace.jsonl` under `build/<job>/out/`. The input is saved
+locally in the same job folder. Omit `-Stdin` for programs without input.
+
+The rewriter accepts a single parameterless `main`, nested blocks, ordinary
+local `int` declarations, simple assignments and side-effect-free integer
+arithmetic. It supports basic `std::cin` and `std::cout` chains. Use valid
+integer input. Failed extraction stops the run to avoid logging an unset
+value. A declaration without an initializer gets a write event only when
+it receives a value. Each event refers to the original source line.
+
+Use plain `#include <iostream>` or `#include <bits/stdc++.h>`. Preprocessing
+is restricted, and `bugnaryLog` is reserved. Arrays, loops, conditions,
+helper functions, increments and nested assignments are outside this step.
+Arithmetic must be defined for the supplied input. This command does not
+diagnose overflow or division by zero.

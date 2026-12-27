@@ -15,7 +15,22 @@ target_include_directories(list-functions SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${
 target_compile_definitions(list-functions PRIVATE CLANG_RESOURCE_DIR="${CLANG_RESOURCE_DIR}")
 target_link_libraries(list-functions PRIVATE clangTooling clangASTMatchers)
 
-enable_testing()
+add_library(trace-runtime runtime/trace_runtime.cpp)
+target_compile_features(trace-runtime PUBLIC cxx_std_17)
+target_include_directories(trace-runtime PUBLIC runtime)
+target_include_directories(trace-runtime SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_link_libraries(trace-runtime PRIVATE LLVM)
+
+add_executable(rewrite src/rewriter.cpp)
+target_compile_features(rewrite PRIVATE cxx_std_17)
+target_include_directories(rewrite SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+target_compile_definitions(rewrite PRIVATE CLANG_RESOURCE_DIR="${CLANG_RESOURCE_DIR}")
+target_link_libraries(rewrite PRIVATE clangTooling clangRewrite)
+
+include(CTest)
+if(NOT BUILD_TESTING)
+    return()
+endif()
 function(check_sample sample)
     add_test(NAME ${sample} COMMAND ${CMAKE_COMMAND}
         -DTOOL=$<TARGET_FILE:list-functions>
@@ -37,12 +52,6 @@ check_sample(map -DKIND=map -DLINE=2)
 check_sample(set -DKIND=set -DLINE=2)
 check_sample(mixed)
 
-add_library(trace-runtime runtime/trace_runtime.cpp)
-target_compile_features(trace-runtime PUBLIC cxx_std_17)
-target_include_directories(trace-runtime PUBLIC runtime)
-target_include_directories(trace-runtime SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
-target_link_libraries(trace-runtime PRIVATE LLVM)
-
 add_executable(prefix-sum ../tests/samples/prefix_sum.cpp)
 target_link_libraries(prefix-sum PRIVATE trace-runtime)
 
@@ -55,4 +64,13 @@ target_include_directories(runtime-tests SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_link_libraries(runtime-tests PRIVATE trace-runtime LLVM)
 foreach(mode identity exact overflow)
     add_test(NAME runtime-${mode} COMMAND runtime-tests ${mode})
+endforeach()
+
+foreach(sample scalars shadow unsafe)
+    add_test(NAME rewrite-${sample} COMMAND ${CMAKE_COMMAND}
+        -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
+        -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}
+        -DCASE=${sample}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_rewrite.cmake"
+    )
 endforeach()
