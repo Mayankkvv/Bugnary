@@ -4,9 +4,9 @@ A debugger that shows why a C++ submission gives a wrong answer.
 
 ## Bugnary API
 
-Use Node.js 22.12+, 24.x or 26+, npm and Docker Compose. Run these commands
-from the repository root. The npm workspaces are `apps/api`, `apps/worker`
-and `packages/shared`.
+Use Node.js 22.22.2+, 24.15+ or 26+ and Docker Compose for all workspaces
+and tests. Run these commands from the repository root. The npm workspaces
+are `apps/api`, `apps/worker`, `apps/web` and `packages/shared`.
 
 ```sh
 npm ci
@@ -107,7 +107,7 @@ Increment the index until a chunk is missing. Missing chunks, pending traces
 and other users' traces return 404. Invalid chunk parameters return 400.
 Only the final attempt's chunks are visible. Retries replace partial results.
 
-Run `npm test` for both API and worker tests. These use temporary databases
+Run `npm test` for API, worker and web tests. Backend tests use temporary databases
 and queues on the local services. The worker tests require the sandbox image.
 Run the sandbox and tracer suites separately using the commands below.
 
@@ -137,6 +137,59 @@ Errors are null or at most 500 characters.
 Live events are not replayed. After reconnecting, use the authenticated
 session GET to refresh the current state and the trace GET for stored events.
 Use a fresh login if the token expired.
+
+## Web app on Windows PowerShell
+
+Start Docker Desktop in Linux container mode. Use the repository root in
+each PowerShell terminal. Configure the root `.env` as described above.
+For a fresh checkout, install dependencies and build the two images once.
+
+```powershell
+npm.cmd ci
+docker build -t bugnary-dev -f tracer/Dockerfile.dev tracer
+docker build --network none -t bugnary-sandbox:step12 -f sandbox/Dockerfile .
+```
+
+In terminal 1, start the local services and API.
+
+```powershell
+docker compose up -d --wait mongo redis
+npm.cmd start
+```
+
+In terminal 2, start the worker. This also processes existing queued jobs.
+
+```powershell
+npm.cmd run worker
+```
+
+In terminal 3, start Vite.
+
+```powershell
+npm.cmd run web
+```
+
+Open the URL Vite prints, normally [http://127.0.0.1:5173](http://127.0.0.1:5173).
+Vite forwards `/api` and `/socket.io` to the local API using the root
+`PORT` setting (default 3000). Restart Vite if the port changes.
+
+Create an account or log in. The tab stores its JWT in `sessionStorage`.
+Logout or an authenticated 401 clears it. Paste C++17 code, add input and
+optionally expected output, then select **Run code**. Expected output is
+stored without comparison. The page follows the current submission over
+Socket.IO, checks status after reconnecting and refreshes active jobs every
+five seconds in case an event was missed.
+
+After success the page shows numbered source and counts events across
+all chunks. The first missing chunk ends the count. **Edit submission**
+restores the form. Reloading the page clears the current submission view.
+
+Run just the component tests or check the production build with
+
+```powershell
+npm.cmd test -w @bugnary/web
+npm.cmd run build -w @bugnary/web
+```
 
 ## Standalone Docker sandbox
 

@@ -1,0 +1,88 @@
+import { useState } from 'react';
+import { CheckCircle2, CodeXml, LoaderCircle, LogOut, Play, TriangleAlert } from 'lucide-react';
+import { request } from './api.js';
+import { active, useSession } from './useSession.js';
+
+const labels = {
+  queued: 'Queued', compiling: 'Compiling', running: 'Running',
+  compile_error: 'Compilation error', runtime_error: 'Runtime error',
+  timeout: 'Time limit exceeded', unsupported: 'Unsupported code', failed: 'Submission failed',
+};
+
+function Result({ job, issue, retry, edit }) {
+  if (active(job.status)) return <section className="panel progress" role="status">
+    <LoaderCircle className="spin" /> {labels[job.status]}… {issue}
+  </section>;
+  if (job.status !== 'done') return <section className="panel failure" role="alert">
+    <h2><TriangleAlert />{labels[job.status] || 'Submission failed'}</h2>
+    <pre>{job.error || 'Please check your code and try again.'}</pre>
+    <button onClick={edit}>Edit submission</button>
+  </section>;
+  return <section className="panel">
+    <div className="bar">
+      <h2><CheckCircle2 /> Done</h2>
+      {issue ? <span role="alert">{issue} <button onClick={retry}>Retry</button></span>
+        : <span role="status">{job.count == null ? 'Loading trace…'
+          : job.count + (job.count === 1 ? ' event' : ' events')}</span>}
+      <button onClick={edit}>Edit submission</button>
+    </div>
+    <pre className="source" aria-label="Submitted code">{job.code.split('\n').map((line, i) =>
+      <span key={i}><b aria-hidden="true">{i + 1}</b><code>{line}</code></span>)}</pre>
+  </section>;
+}
+
+export default function Workspace({ token, expire, logout, brand }) {
+  const { job, start, issue, online, retry } = useSession(token, expire);
+  const [code, setCode] = useState('');
+  const [input, setInput] = useState('');
+  const [expected, setExpected] = useState('');
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setPending(true);
+    setError('');
+    try {
+      const body = { site: 'web', language: 'C++17', code, input, ...(expected && { expected }) };
+      const state = await request('sessions', { token, body, expire });
+      start({ ...state, code });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <>
+    <header><div>{brand}
+      <span className={online ? 'online' : 'offline'}>{online ? 'Live' : 'Connecting…'}</span>
+      <button onClick={() => logout()}><LogOut /> Log out</button>
+    </div></header>
+    <main className="workspace">
+      <h1>{job ? 'Submission' : 'New submission'}</h1>
+      {job ? <Result job={job} issue={issue} retry={retry} edit={() => start(null)} /> :
+        <form onSubmit={submit} className="editor">
+          <section className="panel code">
+            <div className="bar"><label htmlFor="code"><CodeXml /> Source code</label><span>C++17</span></div>
+            <textarea id="code" required spellCheck={false} wrap="off" value={code} disabled={pending}
+              onChange={e => setCode(e.target.value)} placeholder="// Paste your C++17 code here" />
+          </section>
+          <aside>
+            <label className="panel"><span className="bar">Input</span>
+              <textarea spellCheck={false} value={input} disabled={pending}
+                onChange={e => setInput(e.target.value)} placeholder="Standard input" />
+            </label>
+            <label className="panel"><span className="bar">Expected output <small>Optional</small></span>
+              <textarea spellCheck={false} value={expected} disabled={pending}
+                onChange={e => setExpected(e.target.value)} placeholder="Expected program output" />
+            </label>
+            {error && <div role="alert">{error}</div>}
+            <button className="primary" disabled={pending || !code.trim()}>
+              <Play size={17} />{pending ? 'Submitting…' : 'Run code'}
+            </button>
+          </aside>
+        </form>}
+    </main>
+  </>;
+}

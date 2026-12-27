@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 410" fill="none">
+  <defs>
+    <linearGradient id="face" x2="1" y2="1">
+      <stop stop-color="#befed2"/><stop offset=".52" stop-color="#67edb1"/><stop offset="1" stop-color="#20b48e"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#117666"/><stop offset=".49" stop-color="#35b489"/><stop offset=".5" stop-color="#106454"/><stop offset="1" stop-color="#062f2c"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".9" y2="1">
+      <stop stop-color="#299777"/><stop offset="1" stop-color="#083531"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="14" patternUnits="userSpaceOnUse">
+      <circle r="1" cx="2" cy="2" fill="#7cdcb1"/><circle r="1" cx="14" cy="9" fill="#7cdcb1"/>
+    </pattern>
+    <path id="tile" d="M151 114 283 40Q300 31 317 40L449 114Q464 123 449 132L317 206Q300 215 283 206L151 132Q136 123 151 114Z"/>
+    <g id="layer" stroke="#8af6c3" stroke-width="1.4" stroke-linejoin="round">
+      <path d="M143.5 123v15q0 5 7.5 9l132 74q17 9 34 0l132-74q7.5-4 7.5-9v-15Z" fill="url(#edge)"/>
+      <use href="#tile" fill="url(#glass)"/>
+    </g>
+    <g id="traces" stroke="#50c8a2" stroke-width="1.6">
+      <path d="m215 236-98 56H48M196 221l-91 51H22m162-66-64 36H61m108-55-48 27H85L29 182M260 256l-118 67v30l-43 24M282 268l-107 60v45"/>
+      <g fill="#92fcca" stroke="none">
+        <circle cx="48" cy="292" r="4"/><circle cx="22" cy="272" r="3"/><circle cx="61" cy="242" r="4"/>
+        <circle cx="29" cy="182" r="4"/><circle cx="99" cy="377" r="3"/><circle cx="175" cy="373" r="4"/>
+      </g>
+    </g>
+  </defs>
+  <path fill="url(#dots)" opacity=".36" d="M0 0h600v410H0z"/>
+  <use href="#traces"/><use href="#traces" transform="translate(600) scale(-1 1)"/>
+  <use href="#layer" y="131"/><use href="#layer" y="67"/>
+  <path stroke="#88ffd1" stroke-dasharray="4 5" d="M150 130v124m300-124v124M300 220v125"/>
+  <use href="#layer"/><use href="#tile" fill="url(#face)" stroke="#d1ffdf" stroke-width="2"/>
+  <g transform="matrix(1 .56 -1 .56 300 123)" stroke="#073c34" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m-26-25-28 25 28 25M26-25 54 0 26 25M10-38l-20 76"/>
+  </g>
+  <g fill="#ffe998"><path d="M97 70q2 20 18 21-16 2-18 21-2-19-18-21 16-1 18-21M486 255q2 19 17 20-15 1-17 20-2-19-17-20 15-1 17-20M474 43q1 12 12 13-11 1-12 13-1-12-12-13 11-1 12-13"/>
+  <circle cx="403" cy="186" r="4"/><circle cx="391" cy="193" r="4"/><circle cx="379" cy="200" r="4"/></g>
+</svg>

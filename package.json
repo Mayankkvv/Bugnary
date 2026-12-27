@@ -2,11 +2,12 @@
   "name": "bugnary",
   "private": true,
   "type": "module",
-  "workspaces": ["apps/api", "apps/worker", "packages/shared"],
+  "workspaces": ["apps/api", "apps/worker", "apps/web", "packages/shared"],
   "scripts": {
     "demo": "node --env-file-if-exists=.env apps/api/scripts/demo.js",
     "start": "node --env-file-if-exists=.env apps/api/src/server.js",
     "worker": "node --env-file-if-exists=.env apps/worker/src/worker.js",
-    "test": "npm test --workspace @bugnary/api && npm test --workspace @bugnary/worker"
+    "web": "npm run dev --workspace @bugnary/web",
+    "test": "npm test --workspace @bugnary/api && npm test --workspace @bugnary/worker && npm test --workspace @bugnary/web"
   }
 }
