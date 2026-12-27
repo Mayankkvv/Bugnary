@@ -1,10 +1,19 @@
-import app from './app.js';
+import mongoose from 'mongoose';
+import { createApp } from './app.js';
+import { readConfig } from './config.js';
+import { User } from './models/User.js';
 
-const port = Number(process.env.PORT ?? 3000);
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('PORT must be an integer between 1 and 65535');
+const { port, mongoUri, jwtSecret } = readConfig(process.env);
+
+try {
+  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
+  await User.init();
+} catch {
+  // Connection errors can include credentials from the URI.
+  console.error('Bugnary could not initialize MongoDB');
+  process.exit(1);
 }
 
-app.listen(port, () => {
+createApp(jwtSecret).listen(port, () => {
   console.log(`Bugnary API listening on port ${port}`);
 });

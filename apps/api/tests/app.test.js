@@ -1,6 +1,9 @@
 import request from 'supertest';
 import { test, vi } from 'vitest';
-import app from '../src/app.js';
+import { randomBytes } from 'node:crypto';
+import { createApp } from '../src/app.js';
+
+const app = createApp(randomBytes(32));
 
 test('GET /api/health reports that the API is running', async () => {
   await request(app)

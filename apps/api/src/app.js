@@ -1,28 +1,33 @@
 import express from 'express';
 import { HEALTH_PATH } from '@bugnary/shared';
+import { authRouter } from './routes/auth.js';
 
-const app = express();
-app.disable('x-powered-by');
-app.use(express.json());
+export function createApp(jwtSecret) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json());
 
-app.get(HEALTH_PATH, (_req, res) => {
-  res.json({ status: 'ok' });
-});
+  app.get(HEALTH_PATH, (_req, res) => {
+    res.json({ status: 'ok' });
+  });
 
-app.use((_req, res) => {
-  res.status(404).json({ error: 'Not found' });
-});
+  app.use('/api/auth', authRouter(jwtSecret));
 
-app.use((err, _req, res, next) => {
-  if (res.headersSent) return next(err);
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'Not found' });
+  });
 
-  if (err.type === 'entity.parse.failed') {
-    return res.status(400).json({ error: 'Invalid JSON' });
-  }
-  if (Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
-    return res.status(err.status).json({ error: 'Invalid request' });
-  }
-  res.status(500).json({ error: 'Internal server error' });
-});
+  app.use((err, _req, res, next) => {
+    if (res.headersSent) return next(err);
 
-export default app;
+    if (err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Invalid JSON' });
+    }
+    if (Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+      return res.status(err.status).json({ error: 'Invalid request' });
+    }
+    res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}

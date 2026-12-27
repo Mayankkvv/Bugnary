@@ -4,23 +4,54 @@ A debugger that shows why a C++ submission gives a wrong answer.
 
 ## Bugnary API
 
-Use Node.js 22.12+, 24.x or 26+ and npm. Run these commands from the repository
-root. The npm workspaces are `apps/api` and `packages/shared`.
+Use Node.js 22.12+, 24.x or 26+, npm and Docker Compose. Run these commands
+from the repository root. The npm workspaces are `apps/api` and `packages/shared`.
 
 ```sh
 npm ci
+docker compose up -d --wait mongo
 npm test
-npm start
 ```
 
-The API defaults to port 3000. To change it, set `PORT` in your shell or
-copy `.env.example` to `.env` at the repository root and edit the port.
-The shell value takes precedence. Keep `.env` local.
+MongoDB listens on `127.0.0.1:27017` only. The named volume
+`bugnary_mongo-data` persists across `docker compose down`. This local
+development database has no MongoDB authentication. Keep it on loopback.
+Tests create and remove a unique `bugnary_test_*` database on this local
+instance, independently of the application's connection string.
+
+For a fresh checkout, create the ignored root `.env` with this command.
+It generates a secret without printing it and refuses to overwrite an existing file.
+
+```sh
+node -e "require('node:fs').writeFileSync('.env', 'MONGO_URI=mongodb://127.0.0.1:27017/bugnary\nJWT_SECRET='+require('node:crypto').randomBytes(48).toString('hex')+'\n', {flag:'wx'})"
+```
+
+For an existing `.env`, use `.env.example` as the key list. Set `MONGO_URI`
+to the local database and `JWT_SECRET` to a private random signing key.
+Both are required. Optional `PORT` defaults to 3000. Shell values take
+precedence. Run `npm start` to connect to MongoDB and start the API.
 
 Open [GET /api/health](http://localhost:3000/api/health) while the server
 is running. A healthy API returns HTTP 200 and `{"status":"ok"}`. This
 checks the API process only. Unknown routes return JSON with HTTP 404,
 and malformed JSON returns HTTP 400. Error responses omit stack traces.
+
+### Authentication
+
+| Method and path | Request | Success |
+| --- | --- | --- |
+| `POST /api/auth/register` | JSON with `name`, `email`, `password` and optional `codeforcesHandle` | 201 with `user` and `token` |
+| `POST /api/auth/login` | JSON with `email` and `password` | 200 with `user` and `token` |
+| `GET /api/auth/me` | `Authorization: Bearer <token>` | 200 with the current `user` |
+
+The shared Zod schemas normalize email addresses and reject unknown fields.
+Passwords must be at least eight characters and at most 72 UTF-8 bytes.
+The API stores bcrypt hashes with cost 12. Responses expose only the user
+ID, email, name, optional Codeforces handle and creation date. JWTs expire
+after one hour. Keep tokens and signing keys private.
+
+Invalid inputs return 400, duplicate registrations return 409, and invalid
+credentials or missing, invalid or expired bearer tokens return 401.
 
 ## Phase 1 support
 
