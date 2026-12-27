@@ -10,6 +10,7 @@
 #include <string>
 #include <tuple>
 #include <variant>
+#include <vector>
 
 namespace trace {
 using Step = unsigned;
@@ -39,6 +40,25 @@ public:
                 bool value, std::initializer_list<Ref> reads = {}, Step controlledBy = 0);
     bool truncated() const { return overflow; }
 
+    // The generated block owns its guard. All exits, including break and
+    // continue, restore the enclosing condition through the destructor.
+    class Scope {
+        Runtime &log;
+        Step previous;
+    public:
+        Scope(Runtime &log, Step step) : log(log), previous(log.active) { log.active = step; }
+        Scope(const Scope &) = delete;
+        ~Scope() { log.active = previous; }
+    };
+
+    int observe(int value, std::initializer_list<Ref> refs) {
+        for (const auto &ref : refs) operands.push_back(dependency(ref));
+        return value;
+    }
+    int change(unsigned line, Ref ref, int &value, int delta, bool postfix);
+    bool check(unsigned line, const std::string &condition, Step &step, bool result);
+    void resetSequence(const Ref &ref);
+
     template<class Sequence>
     void initialize(unsigned line, Ref target, const Sequence &items,
                     std::size_t first = 0, std::initializer_list<Ref> reads = {}) {
@@ -62,7 +82,7 @@ public:
 
     int recordRead(int value, int index, Ref ref, unsigned line) {
         ref.index = index;
-        emit(line, ref.frame, ref.label(), value, {ref}, 0, "read");
+        emit(line, ref.frame, ref.label(), value, {dependency(ref)}, 0, "read");
         return value;
     }
 
@@ -88,8 +108,14 @@ public:
     }
 
 private:
+    struct Dependency {
+        std::string label;
+        Step from;
+    };
+    Dependency dependency(const Ref &ref) const;
+    std::vector<Dependency> dependencies(std::initializer_list<Ref> refs) const;
     Step emit(unsigned line, unsigned frame, const std::string &target,
-              const Value &value, std::initializer_list<Ref> reads,
+              const Value &value, const std::vector<Dependency> &reads,
               Step controlledBy, const char *type);
     [[noreturn]] void stop(unsigned line, const Ref &ref, const char *warning);
 
@@ -97,6 +123,8 @@ private:
     std::map<decltype(Ref{}.key()), Step> lastWrite;
     std::set<std::pair<unsigned, unsigned>> initializedSequences;
     Step count = 0;
+    Step active = 0;
+    std::vector<Dependency> operands;
     bool overflow = false;
 };
 } // namespace trace

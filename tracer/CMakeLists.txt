@@ -83,3 +83,12 @@ foreach(sample arrays index_call bounds_read bounds_write uninitialized uninitia
         -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_arrays.cmake"
     )
 endforeach()
+
+foreach(sample nested short_circuit zero_loop jumps check_once off_by_one condition_updates long_loop)
+    add_test(NAME rewrite-${sample} COMMAND ${CMAKE_COMMAND}
+        -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
+        -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}
+        -DCASE=${sample}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_control.cmake"
+    )
+endforeach()

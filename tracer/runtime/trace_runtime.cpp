@@ -15,9 +15,20 @@ Runtime::Runtime(const std::string &path) {
     file.open(path, std::ios::binary | std::ios::trunc);
 }
 
+Runtime::Dependency Runtime::dependency(const Ref &ref) const {
+    auto it = lastWrite.find(ref.key());
+    return {ref.label(), it == lastWrite.end() ? 0 : it->second};
+}
+
+std::vector<Runtime::Dependency> Runtime::dependencies(std::initializer_list<Ref> refs) const {
+    std::vector<Dependency> result;
+    for (const auto &ref : refs) result.push_back(dependency(ref));
+    return result;
+}
+
 Step Runtime::write(unsigned line, const Ref &target, Value value,
                     std::initializer_list<Ref> reads, Step controlledBy) {
-    auto step = emit(line, target.frame, target.label(), value, reads, controlledBy, "write");
+    auto step = emit(line, target.frame, target.label(), value, dependencies(reads), controlledBy, "write");
     // Keep initialization checks working even after the trace limit.
     lastWrite[target.key()] = step;
     return step;
@@ -25,7 +36,31 @@ Step Runtime::write(unsigned line, const Ref &target, Value value,
 
 Step Runtime::branch(unsigned line, unsigned frame, const std::string &condition,
                      bool value, std::initializer_list<Ref> reads, Step controlledBy) {
-    return emit(line, frame, condition, value, reads, controlledBy, "branch");
+    return emit(line, frame, condition, value, dependencies(reads), controlledBy, "branch");
+}
+
+int Runtime::change(unsigned line, Ref ref, int &value, int delta, bool postfix) {
+    // Snapshot the dependency when the operand is consumed. A later write
+    // in the same condition must not change the meaning of a postfix read.
+    int old = value;
+    if (postfix) observe(old, {ref});
+    value += delta;
+    write(line, ref, value, {ref});
+    return postfix ? old : observe(value, {ref});
+}
+
+bool Runtime::check(unsigned line, const std::string &condition, Step &step, bool result) {
+    step = emit(line, 1, condition, result, operands, active, "branch");
+    operands.clear();
+    return result;
+}
+
+void Runtime::resetSequence(const Ref &ref) {
+    initializedSequences.erase({ref.frame, ref.declaration});
+    auto it = lastWrite.lower_bound(ref.key());
+    while (it != lastWrite.end() && std::get<0>(it->first) == ref.frame &&
+           std::get<1>(it->first) == ref.declaration)
+        it = lastWrite.erase(it);
 }
 
 void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
@@ -35,7 +70,7 @@ void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
 }
 
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
-                   const Value &value, std::initializer_list<Ref> reads,
+                   const Value &value, const std::vector<Dependency> &reads,
                    Step controlledBy, const char *type) {
     if (count == limit) {
         if (!overflow) {
@@ -48,12 +83,12 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         return 0;
     }
 
+    if (!controlledBy) controlledBy = active;
     json::Array dependencies;
-    for (const auto &ref : reads) {
-        auto it = lastWrite.find(ref.key());
+    for (const auto &read : reads) {
         dependencies.emplace_back(json::Object{
-            {"ref", ref.label()},
-            {"fromStep", it == lastWrite.end() ? json::Value(nullptr) : json::Value(it->second)}
+            {"ref", read.label},
+            {"fromStep", read.from ? json::Value(read.from) : json::Value(nullptr)}
         });
     }
 

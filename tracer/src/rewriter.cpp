@@ -7,6 +7,8 @@
 #include "clang/Tooling/Tooling.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -19,6 +21,7 @@ class Instrumenter {
     ASTContext &ctx;
     SourceManager &sm;
     Rewriter editor;
+    std::map<SourceLocation, std::string> insertions;
     std::map<const VarDecl *, unsigned> ids;
     std::set<const VarDecl *> initialized;
     bool hasInput = false;
@@ -27,6 +30,7 @@ class Instrumenter {
     std::set<const VarDecl *> pendingSequences;
     std::set<const FunctionDecl *> helpers;
     unsigned indices = 0;
+    unsigned checks = 0;
     bool inIndex = false;
 
     unsigned line(SourceLocation loc) const { return sm.getExpansionLineNumber(loc); }
@@ -107,7 +111,8 @@ class Instrumenter {
 
     // Capture the index inside its original operand, not before the statement.
     // In particular the RHS remains sequenced before the LHS of an assignment.
-    std::string access(const Expr *e, Reads &reads, bool store, bool update) {
+    std::string access(const Expr *e, Reads &reads, bool store, bool update,
+                       bool condition = false) {
         auto *array = dyn_cast<ArraySubscriptExpr>(e);
         auto *op = dyn_cast<CXXOperatorCallExpr>(e);
         auto *base = array ? array->getBase() : op->getArg(0);
@@ -134,9 +139,14 @@ class Instrumenter {
             v->getNameAsString() + ", (" + saved + " = (" + expr.str() + ")), " +
             ref(v) + ", " + std::to_string(line(e->getExprLoc())) +
             (store && !update ? ", false" : "") + ")";
-        if (expr.empty() || editor.ReplaceText(e->getSourceRange(), code))
+        if (expr.empty() || (!condition && editor.ReplaceText(e->getSourceRange(), code)))
             reject(e->getExprLoc(), "subscript rewrite");
         if (!store || update) reads.push_back(ref(v, saved));
+        if (condition) {
+            // Access first, then use the saved index. A skipped operand does neither.
+            return "([&]{ int bugnaryValue = " + code +
+                   "; return bugnaryLog.observe(bugnaryValue, " + arguments(reads) + "); }())";
+        }
         return store ? log(v, e->getExprLoc(), reads, saved) : "";
     }
 
@@ -151,7 +161,7 @@ class Instrumenter {
         const Expr *init = v->getInit();
         if (!init) {
             sequences.insert(v);
-            return ""; // No synthetic read of uninitialized storage.
+            return "\n    bugnaryLog.resetSequence(" + ref(v) + ");";
         }
         Reads fill;
         if (auto *clean = dyn_cast<ExprWithCleanups>(init)) init = clean->getSubExpr();
@@ -188,14 +198,7 @@ class Instrumenter {
     }
 
     void append(const Stmt *stmt, const std::string &text) {
-        if (text.empty()) return;
-        auto end = stmt->getEndLoc();
-        if (!isa<DeclStmt>(stmt)) {
-            auto token = Lexer::findNextToken(end, sm, ctx.getLangOpts());
-            if (!token || !token->is(tok::semi)) reject(end, "missing statement boundary");
-            end = token->getLocation();
-        }
-        if (editor.InsertTextAfterToken(end, text)) reject(end, "statement boundary");
+        if (!text.empty()) after(endToken(stmt), text);
     }
 
     // Handle only chains rooted at standard cin/cout. No arbitrary overloads.
@@ -232,11 +235,161 @@ class Instrumenter {
             reject(e->getExprLoc(), "stream");
     }
 
+
+    std::string source(const Expr *expr) {
+        auto range = CharSourceRange::getTokenRange(expr->getSourceRange());
+        auto text = Lexer::getSourceText(range, sm, ctx.getLangOpts());
+        if (text.empty()) reject(expr->getExprLoc(), "expression range");
+        return text.str();
+    }
+
+    // Keep the original operator tree, especially the native short-circuit
+    // operators. Only evaluated leaves contribute dependencies to this check.
+    std::string predicate(const Expr *expr) {
+        auto *e = expr->IgnoreParenImpCasts();
+        auto loc = e->getExprLoc();
+        if (loc.isMacroID()) reject(loc, "macro condition");
+        if (auto *op = dyn_cast<BinaryOperator>(e)) {
+            if (!op->isLogicalOp() && !op->isComparisonOp() &&
+                !op->isAdditiveOp() && !op->isMultiplicativeOp())
+                reject(loc, "condition operator " + op->getOpcodeStr().str());
+            return "(" + predicate(op->getLHS()) + " " + op->getOpcodeStr().str() +
+                   " " + predicate(op->getRHS()) + ")";
+        }
+        if (auto *op = dyn_cast<UnaryOperator>(e)) {
+            if (op->isIncrementDecrementOp()) {
+                auto *v = variable(op->getSubExpr());
+                if (!initialized.count(v)) reject(loc, "uninitialized increment");
+                return "bugnaryLog.change(" + std::to_string(line(loc)) + ", " + ref(v) +
+                       ", " + v->getNameAsString() + (op->isIncrementOp() ? ", 1" : ", -1") +
+                       (op->isPostfix() ? ", true)" : ", false)");
+            }
+            if (op->getOpcode() != UO_LNot && op->getOpcode() != UO_Plus &&
+                op->getOpcode() != UO_Minus)
+                reject(loc, "condition unary " + op->getOpcodeStr(op->getOpcode()).str());
+            return "(" + op->getOpcodeStr(op->getOpcode()).str() + "(" +
+                   predicate(op->getSubExpr()) + "))";
+        }
+        if (isa<IntegerLiteral, CharacterLiteral, CXXBoolLiteralExpr>(e)) return source(e);
+        Reads reads;
+        if (subscript(e)) return access(e, reads, false, false, true);
+        if (isa<DeclRefExpr>(e)) {
+            collect(e, reads);
+            return "bugnaryLog.observe(" + source(e) + ", " + arguments(reads) + ")";
+        }
+        if (auto *call = dyn_cast<CallExpr>(e))
+            if (helpers.count(call->getDirectCallee()) && !call->getNumArgs())
+                return source(e);
+        reject(loc, "condition " + std::string(e->getStmtClassName()));
+    }
+
+    std::string check(const Expr *expr, SourceLocation keyword) {
+        if (!expr) reject(keyword, "missing loop condition");
+        auto id = "bugnaryStep" + std::to_string(++checks);
+        auto label = source(expr);
+        std::replace(label.begin(), label.end(), '\n', ' ');
+        std::replace(label.begin(), label.end(), '\r', ' ');
+        std::ostringstream code;
+        code << "bugnaryLog.check(" << line(keyword) << ", " << std::quoted(label)
+             << ", " << id << ", (" << predicate(expr) << "))";
+        if (editor.ReplaceText(expr->getSourceRange(), code.str()))
+            reject(keyword, "condition rewrite");
+        return id;
+    }
+
+    SourceLocation endToken(const Stmt *s) {
+        // A nested unbraced body ends at its last statement's terminator.
+        if (auto *i = dyn_cast<IfStmt>(s)) return endToken(i->getElse() ? i->getElse() : i->getThen());
+        if (auto *f = dyn_cast<ForStmt>(s)) return endToken(f->getBody());
+        if (auto *w = dyn_cast<WhileStmt>(s)) return endToken(w->getBody());
+        auto end = s->getEndLoc();
+        if (isa<CompoundStmt, DeclStmt, NullStmt>(s)) return end;
+        auto token = Lexer::findNextToken(end, sm, ctx.getLangOpts());
+        if (!token || !token->is(tok::semi)) reject(end, "missing statement boundary");
+        return token->getLocation();
+    }
+
+    void after(SourceLocation token, const std::string &code) {
+        // In compact code the next replacement can start exactly here.
+        // Finish all replacements first and combine insertions in source order.
+        insertions[token] += code;
+    }
+
+    void controlled(const Stmt *body, SourceLocation start, const std::string &id) {
+        statement(body);
+        after(start, " { ::trace::Runtime::Scope bugnaryScope(bugnaryLog, " + id + "); ");
+        after(endToken(body), "\n    }");
+    }
+
+    void selection(const IfStmt *s) {
+        if (s->getInit() || s->getConditionVariable() || s->isConstexpr())
+            reject(s->getIfLoc(), "if initializer or constexpr");
+        auto id = check(s->getCond(), s->getIfLoc());
+        auto before = initialized;
+        controlled(s->getThen(), s->getRParenLoc(), id);
+        auto yes = initialized;
+        initialized = before;
+        if (s->getElse()) controlled(s->getElse(), s->getElseLoc(), id);
+        // Only variables initialized along both paths are safe after the if.
+        for (auto it = initialized.begin(); it != initialized.end();)
+            if (!yes.count(*it)) it = initialized.erase(it);
+            else ++it;
+    }
+
+    void increment(const UnaryOperator *op, const std::string &id = "") {
+        if (!op->isIncrementDecrementOp()) reject(op->getExprLoc(), "unary statement");
+        auto *v = variable(op->getSubExpr());
+        if (!initialized.count(v)) reject(op->getExprLoc(), "uninitialized increment");
+        if (id.empty()) {
+            append(op, log(v, op->getExprLoc(), {ref(v)}));
+        } else {
+            std::string text = "(" + source(op) + ", bugnaryLog.write(" +
+                std::to_string(line(op->getExprLoc())) + ", " + ref(v) + ", " +
+                v->getNameAsString() + ", {" + ref(v) + "}, " + id + "))";
+            if (editor.ReplaceText(op->getSourceRange(), text))
+                reject(op->getExprLoc(), "loop increment");
+        }
+    }
+
+    void forLoop(const ForStmt *s) {
+        if (s->getConditionVariable()) reject(s->getForLoc(), "loop condition declaration");
+        if (auto *init = s->getInit()) {
+            // Hoist the initializer into a block with exactly the loop's scope.
+            // Keep the native for increment so continue still runs it.
+            if (editor.ReplaceText(SourceRange(s->getForLoc(), s->getLParenLoc()), "{ "))
+                reject(s->getForLoc(), "loop initializer");
+            statement(init);
+            after(endToken(init), "\n    for (;");
+        }
+        auto id = check(s->getCond(), s->getForLoc());
+        if (auto *inc = s->getInc()) {
+            auto *op = dyn_cast<UnaryOperator>(inc->IgnoreParenImpCasts());
+            if (!op) reject(inc->getExprLoc(), "for increment");
+            increment(op, id);
+        }
+        auto before = initialized;
+        controlled(s->getBody(), s->getRParenLoc(), id);
+        initialized = before;
+        if (s->getInit()) after(endToken(s), "\n    }");
+    }
+
     void statement(const Stmt *stmt) {
         auto loc = stmt->getBeginLoc();
         if (loc.isMacroID() || stmt->getEndLoc().isMacroID()) reject(loc, "macro");
         if (auto *block = dyn_cast<CompoundStmt>(stmt)) {
             for (auto *child : block->body()) statement(child);
+        } else if (auto *s = dyn_cast<IfStmt>(stmt)) {
+            selection(s);
+        } else if (auto *s = dyn_cast<ForStmt>(stmt)) {
+            forLoop(s);
+        } else if (auto *s = dyn_cast<WhileStmt>(stmt)) {
+            if (s->getConditionVariable()) reject(loc, "loop condition declaration");
+            auto id = check(s->getCond(), loc);
+            auto before = initialized;
+            controlled(s->getBody(), s->getRParenLoc(), id);
+            initialized = before;
+        } else if (auto *op = dyn_cast<UnaryOperator>(stmt)) {
+            increment(op);
         } else if (auto *ds = dyn_cast<DeclStmt>(stmt)) {
             std::string text;
             for (auto *decl : ds->decls()) {
@@ -272,10 +425,12 @@ class Instrumenter {
                 append(stmt, access(lhs, reads, true, op->getOpcode() == BO_AddAssign));
                 return;
             }
-            if (op->getOpcode() != BO_Assign) reject(op->getExprLoc(), "operator " + op->getOpcodeStr().str());
+            if (op->getOpcode() != BO_Assign && op->getOpcode() != BO_AddAssign &&
+                op->getOpcode() != BO_SubAssign) reject(op->getExprLoc(), "operator " + op->getOpcodeStr().str());
             auto *v = variable(op->getLHS());
             Reads reads;
             collect(op->getRHS(), reads);
+            if (op->getOpcode() != BO_Assign) collect(lhs, reads);
             append(stmt, log(v, op->getExprLoc(), reads));
         } else if (auto *call = dyn_cast<CXXOperatorCallExpr>(stmt)) {
             bool input = call->getOperator() == OO_GreaterGreater;
@@ -289,7 +444,7 @@ class Instrumenter {
         } else if (auto *ret = dyn_cast<ReturnStmt>(stmt)) {
             Reads reads;
             if (ret->getRetValue()) collect(ret->getRetValue(), reads);
-        } else if (!isa<NullStmt>(stmt)) {
+        } else if (!isa<NullStmt, BreakStmt, ContinueStmt>(stmt)) {
             reject(loc, stmt->getStmtClassName());
         }
     }
@@ -335,13 +490,16 @@ public:
             std::string setup = "\n    ::trace::Runtime bugnaryLog(\"trace.jsonl\");";
             for (unsigned i = 1; i <= indices; ++i)
                 setup += "\n    int bugnaryIndex" + std::to_string(i) + ";";
+            for (unsigned i = 1; i <= checks; ++i)
+                setup += "\n    ::trace::Step bugnaryStep" + std::to_string(i) + " = 0;";
             // A failed extraction must never cause a logging read of an unset int.
             if (hasInput)
                 setup += "\n    ::std::cin.exceptions(::std::ios::failbit | ::std::ios::badbit);";
-            if (editor.InsertTextAfterToken(body->getLBracLoc(), setup))
-                reject(body->getLBracLoc(), "main");
+            after(body->getLBracLoc(), setup);
         }
         if (!found) reject(sm.getLocForStartOfFile(file), "missing main");
+        for (const auto &[token, text] : insertions)
+            if (editor.InsertTextAfterToken(token, text)) reject(token, "statement boundary");
         std::string result = "#include \"trace_runtime.hpp\"\n";
         llvm::raw_string_ostream out(result);
         editor.getEditBuffer(file).write(out);

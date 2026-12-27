@@ -96,7 +96,7 @@ it receives a value. Each event refers to the original source line.
 
 Use plain includes for `<iostream>`, `<vector>` or `<bits/stdc++.h>`.
 Preprocessing is restricted. Local names beginning with `bugnary` are reserved.
-Loops, conditions, increments and nested assignments are unsupported.
+Nested assignments are unsupported.
 Arithmetic must be defined for the supplied input. This command does not
 diagnose overflow or division by zero.
 
@@ -121,3 +121,25 @@ Before an invalid access, the runtime saves a warning with the original line
 and element name. Its value is `out_of_bounds` or `uninitialized_read`.
 Both stop execution with status 3. The runner reports the output directory
 so you can inspect the partial trace.
+
+## Trace conditions and loops
+
+```powershell
+./tracer/run.ps1 -Source tests/samples/nested.cpp
+./tracer/run.ps1 -Source tests/samples/off_by_one.cpp
+```
+
+Each `if`, `for` or `while` check emits one `branch` event with a Boolean
+result and the original keyword line. Only operands actually evaluated
+appear in its reads. A skipped right operand of `&&` or `||` produces no read.
+Body events link to the innermost check through `controlledBy`. An `else`
+links to the false check. A loop update links to that iteration's true check.
+
+Braced and unbraced bodies, nested blocks, `break` and `continue` are supported.
+Use an explicit condition and a scalar `++` or `--` update in a `for` header,
+or omit the update. Prefix and postfix changes also work as statements and
+in conditions. Condition declarations and assignments are rejected.
+
+The second sample deliberately uses `i <= 1` with a one-element array.
+Expect output `7` and status 3. The last warning points to the second true
+check, which allowed the invalid index.
