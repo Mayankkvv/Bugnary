@@ -42,9 +42,9 @@ Step Runtime::branch(unsigned line, unsigned frame, const std::string &condition
 int Runtime::change(unsigned line, Ref ref, int &value, int delta, bool postfix) {
     // Snapshot the dependency when the operand is consumed. A later write
     // in the same condition must not change the meaning of a postfix read.
-    int old = value;
+    int old = checked(value, ref, line);
     if (postfix) observe(old, {ref});
-    value += delta;
+    value = arithmetic<'+'>(line, old, delta);
     write(line, ref, value, {ref});
     return postfix ? old : observe(value, {ref});
 }

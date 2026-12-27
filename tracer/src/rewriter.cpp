@@ -47,39 +47,60 @@ class Instrumenter {
         return v;
     }
 
-    // Accept only eager, side-effect-free scalar expressions. Collect identities,
-    // never source text to re-evaluate in the logging call.
-    void collect(const Expr *expr, Reads &reads) {
-        const Expr *e = expr->IgnoreParenImpCasts();
-        if (e->getExprLoc().isMacroID()) reject(e->getExprLoc(), "macro");
+    std::string checkedOp(SourceLocation loc, const std::string &op,
+                          const std::string &left, const std::string &right) {
+        return "bugnaryLog.arithmetic<'" + op + "'>(" + std::to_string(line(loc)) +
+               ", " + left + ", " + right + ")";
+    }
+
+    std::string scalar(const VarDecl *v, SourceLocation loc) {
+        if (sequences.count(v)) reject(loc, "array without subscript");
+        if (initialized.count(v)) return v->getNameAsString();
+        return "bugnaryLog.checked(" + v->getNameAsString() + ", " + ref(v) +
+               ", " + std::to_string(line(loc)) + ")";
+    }
+
+    // Generate the entire expression once. Replacing nested operators separately
+    // would overlap edits and could evaluate a checked array read twice.
+    std::string expression(const Expr *expr, Reads &reads) {
+        auto *e = expr->IgnoreParenImpCasts();
+        auto loc = e->getExprLoc();
+        if (loc.isMacroID()) reject(loc, "macro");
         if (subscript(e)) {
-            if (inIndex) reject(e->getExprLoc(), "nested subscript");
-            access(e, reads, false, false);
-            return;
+            if (inIndex) reject(loc, "nested subscript");
+            return access(e, reads, false, false);
         }
-        if (isa<IntegerLiteral, CharacterLiteral>(e)) return;
-        if (auto *list = dyn_cast<InitListExpr>(e)) {
-            if (list->getNumInits() == 0) return;
-            if (list->getNumInits() == 1) return collect(list->getInit(0), reads);
-        }
+        if (isa<IntegerLiteral, CharacterLiteral>(e)) return source(e);
         if (isa<DeclRefExpr>(e)) {
             auto *v = variable(e);
-            if (sequences.count(v) || !initialized.count(v)) reject(e->getExprLoc(), "uninitialized read");
             reads.push_back(ref(v));
-            return;
+            return scalar(v, loc);
         }
         if (auto *u = dyn_cast<UnaryOperator>(e)) {
             if (u->getOpcode() != UO_Plus && u->getOpcode() != UO_Minus)
-                reject(u->getExprLoc(), "unary " + u->getOpcodeStr(u->getOpcode()).str());
-            return collect(u->getSubExpr(), reads);
+                reject(loc, "unary " + u->getOpcodeStr(u->getOpcode()).str());
+            auto arg = expression(u->getSubExpr(), reads);
+            return u->getOpcode() == UO_Minus ? checkedOp(loc, "-", "0", arg) : "(+(" + arg + "))";
         }
         if (auto *op = dyn_cast<BinaryOperator>(e)) {
             if (!op->isAdditiveOp() && !op->isMultiplicativeOp())
-                reject(op->getExprLoc(), "operator " + op->getOpcodeStr().str());
-            collect(op->getLHS(), reads);
-            return collect(op->getRHS(), reads);
+                reject(loc, "operator " + op->getOpcodeStr().str());
+            auto left = expression(op->getLHS(), reads);
+            auto right = expression(op->getRHS(), reads);
+            return checkedOp(loc, op->getOpcodeStr().str(), left, right);
         }
-        reject(e->getExprLoc(), e->getStmtClassName());
+        reject(loc, e->getStmtClassName());
+    }
+
+    void collect(const Expr *expr, Reads &reads) {
+        auto *e = expr->IgnoreParenImpCasts();
+        if (auto *list = dyn_cast<InitListExpr>(e)) {
+            for (auto *item : list->inits()) collect(item, reads);
+            return;
+        }
+        auto code = expression(e, reads);
+        if (code != source(e) && editor.ReplaceText(e->getSourceRange(), code))
+            reject(e->getExprLoc(), "expression rewrite");
     }
 
     std::string ref(const VarDecl *v, std::string index = "") {
@@ -123,23 +144,24 @@ class Instrumenter {
         if (!ctx.hasSameUnqualifiedType(idx->getType(), ctx.IntTy) ||
             idx->getBeginLoc().isMacroID() || idx->getEndLoc().isMacroID())
             reject(idx->getExprLoc(), "non-int or macro index");
+        std::string index;
         if (auto *call = dyn_cast<CallExpr>(idx)) {
             if (!helpers.count(call->getDirectCallee()) || call->getNumArgs())
                 reject(idx->getExprLoc(), "index call");
+            index = source(idx);
         } else {
             inIndex = true;
-            collect(idx, reads);
+            index = expression(idx, reads);
             inIndex = false;
         }
 
         std::string saved = "bugnaryIndex" + std::to_string(++indices);
-        auto expr = Lexer::getSourceText(CharSourceRange::getTokenRange(idx->getSourceRange()),
-                                         sm, ctx.getLangOpts());
+
         std::string code = std::string("bugnaryLog.") + (update ? "update(" : store ? "slot(" : "read(") +
-            v->getNameAsString() + ", (" + saved + " = (" + expr.str() + ")), " +
+            v->getNameAsString() + ", (" + saved + " = (" + index + ")), " +
             ref(v) + ", " + std::to_string(line(e->getExprLoc())) +
             (store && !update ? ", false" : "") + ")";
-        if (expr.empty() || (!condition && editor.ReplaceText(e->getSourceRange(), code)))
+        if (store && editor.ReplaceText(e->getSourceRange(), code))
             reject(e->getExprLoc(), "subscript rewrite");
         if (!store || update) reads.push_back(ref(v, saved));
         if (condition) {
@@ -147,7 +169,7 @@ class Instrumenter {
             return "([&]{ int bugnaryValue = " + code +
                    "; return bugnaryLog.observe(bugnaryValue, " + arguments(reads) + "); }())";
         }
-        return store ? log(v, e->getExprLoc(), reads, saved) : "";
+        return store ? log(v, e->getExprLoc(), reads, saved) : code;
     }
 
     bool vectorInt(QualType type) {
@@ -253,13 +275,14 @@ class Instrumenter {
             if (!op->isLogicalOp() && !op->isComparisonOp() &&
                 !op->isAdditiveOp() && !op->isMultiplicativeOp())
                 reject(loc, "condition operator " + op->getOpcodeStr().str());
+            if (op->isAdditiveOp() || op->isMultiplicativeOp())
+                return checkedOp(loc, op->getOpcodeStr().str(), predicate(op->getLHS()), predicate(op->getRHS()));
             return "(" + predicate(op->getLHS()) + " " + op->getOpcodeStr().str() +
                    " " + predicate(op->getRHS()) + ")";
         }
         if (auto *op = dyn_cast<UnaryOperator>(e)) {
             if (op->isIncrementDecrementOp()) {
                 auto *v = variable(op->getSubExpr());
-                if (!initialized.count(v)) reject(loc, "uninitialized increment");
                 return "bugnaryLog.change(" + std::to_string(line(loc)) + ", " + ref(v) +
                        ", " + v->getNameAsString() + (op->isIncrementOp() ? ", 1" : ", -1") +
                        (op->isPostfix() ? ", true)" : ", false)");
@@ -267,6 +290,8 @@ class Instrumenter {
             if (op->getOpcode() != UO_LNot && op->getOpcode() != UO_Plus &&
                 op->getOpcode() != UO_Minus)
                 reject(loc, "condition unary " + op->getOpcodeStr(op->getOpcode()).str());
+            if (op->getOpcode() == UO_Minus)
+                return checkedOp(loc, "-", "0", predicate(op->getSubExpr()));
             return "(" + op->getOpcodeStr(op->getOpcode()).str() + "(" +
                    predicate(op->getSubExpr()) + "))";
         }
@@ -274,8 +299,8 @@ class Instrumenter {
         Reads reads;
         if (subscript(e)) return access(e, reads, false, false, true);
         if (isa<DeclRefExpr>(e)) {
-            collect(e, reads);
-            return "bugnaryLog.observe(" + source(e) + ", " + arguments(reads) + ")";
+            auto code = expression(e, reads);
+            return "bugnaryLog.observe(" + code + ", " + arguments(reads) + ")";
         }
         if (auto *call = dyn_cast<CallExpr>(e))
             if (helpers.count(call->getDirectCallee()) && !call->getNumArgs())
@@ -339,11 +364,14 @@ class Instrumenter {
     void increment(const UnaryOperator *op, const std::string &id = "") {
         if (!op->isIncrementDecrementOp()) reject(op->getExprLoc(), "unary statement");
         auto *v = variable(op->getSubExpr());
-        if (!initialized.count(v)) reject(op->getExprLoc(), "uninitialized increment");
+        auto loc = op->getExprLoc();
+        auto change = v->getNameAsString() + " = " +
+            checkedOp(loc, op->isIncrementOp() ? "+" : "-", scalar(v, loc), "1");
         if (id.empty()) {
-            append(op, log(v, op->getExprLoc(), {ref(v)}));
+            if (editor.ReplaceText(op->getSourceRange(), change)) reject(loc, "increment");
+            append(op, log(v, loc, {ref(v)}));
         } else {
-            std::string text = "(" + source(op) + ", bugnaryLog.write(" +
+            std::string text = "(" + change + ", bugnaryLog.write(" +
                 std::to_string(line(op->getExprLoc())) + ", " + ref(v) + ", " +
                 v->getNameAsString() + ", {" + ref(v) + "}, " + id + "))";
             if (editor.ReplaceText(op->getSourceRange(), text))
@@ -412,6 +440,8 @@ class Instrumenter {
                     Reads reads;
                     collect(v->getInit(), reads);
                     text += log(v, v->getLocation(), reads);
+                } else {
+                    text += "\n    bugnaryLog.resetScalar(" + ref(v) + ");";
                 }
                 if (sequences.count(v)) pendingSequences.insert(v);
             }
@@ -430,7 +460,12 @@ class Instrumenter {
             auto *v = variable(op->getLHS());
             Reads reads;
             collect(op->getRHS(), reads);
-            if (op->getOpcode() != BO_Assign) collect(lhs, reads);
+            if (op->getOpcode() != BO_Assign) {
+                reads.push_back(ref(v));
+                auto update = "bugnaryLog.update(" + v->getNameAsString() + ", " + ref(v) +
+                              ", " + std::to_string(line(op->getExprLoc())) + ")";
+                if (editor.ReplaceText(lhs->getSourceRange(), update)) reject(loc, "scalar update");
+            }
             append(stmt, log(v, op->getExprLoc(), reads));
         } else if (auto *call = dyn_cast<CXXOperatorCallExpr>(stmt)) {
             bool input = call->getOperator() == OO_GreaterGreater;

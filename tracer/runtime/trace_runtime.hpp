@@ -4,11 +4,13 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -58,6 +60,37 @@ public:
     int change(unsigned line, Ref ref, int &value, int delta, bool postfix);
     bool check(unsigned line, const std::string &condition, Step &step, bool result);
     void resetSequence(const Ref &ref);
+    void resetScalar(const Ref &ref) { lastWrite.erase(ref.key()); }
+    int checked(const int &value, const Ref &ref, unsigned line) {
+        if (!lastWrite.count(ref.key())) stop(line, ref, "uninitialized_read");
+        return value;
+    }
+
+    // Deduce the usual arithmetic conversion type. Never execute an invalid
+    // operation, and retain the defined wraparound of unsigned expressions.
+    template<char Op, class A, class B>
+    auto arithmetic(unsigned line, A left, B right) {
+        using T = decltype(left + right);
+        T a = left, b = right, result{};
+        auto fail = [&](const char *reason) {
+            stop(line, {1, 0, std::to_string(a) + " " + Op + " " + std::to_string(b)}, reason);
+        };
+        if constexpr (Op == '/' || Op == '%') {
+            if (!b) fail("division_by_zero");
+            if (std::is_signed_v<T> && a == std::numeric_limits<T>::min() && b == T(-1))
+                fail("signed_overflow");
+            if constexpr (Op == '/') return a / b;
+            else return a % b;
+        } else {
+            static_assert(Op == '+' || Op == '-' || Op == '*');
+            bool overflow;
+            if constexpr (Op == '+') overflow = __builtin_add_overflow(a, b, &result);
+            if constexpr (Op == '-') overflow = __builtin_sub_overflow(a, b, &result);
+            if constexpr (Op == '*') overflow = __builtin_mul_overflow(a, b, &result);
+            if (std::is_signed_v<T> && overflow) fail("signed_overflow");
+            return result;
+        }
+    }
 
     template<class Sequence>
     void initialize(unsigned line, Ref target, const Sequence &items,
@@ -94,17 +127,26 @@ public:
     // C++17 sequences the RHS before the LHS even for overloaded +=.
     // Keep the captured old value so the update never reloads it.
     struct Update {
+        Runtime &log;
+        unsigned line;
         int &destination;
         int previous;
         template<class T> void operator+=(T rhs) {
-            destination = previous + rhs;
+            destination = log.arithmetic<'+'>(line, previous, rhs);
+        }
+        template<class T> void operator-=(T rhs) {
+            destination = log.arithmetic<'-'>(line, previous, rhs);
         }
     };
+
+    Update update(int &item, Ref ref, unsigned line) {
+        return {*this, line, item, checked(item, ref, line)};
+    }
 
     template<class Sequence>
     Update update(Sequence &items, int index, Ref ref, unsigned line) {
         int &item = slot(items, index, ref, line, true);
-        return {item, recordRead(item, index, ref, line)};
+        return {*this, line, item, recordRead(item, index, ref, line)};
     }
 
 private:

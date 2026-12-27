@@ -92,3 +92,14 @@ foreach(sample nested short_circuit zero_loop jumps check_once off_by_one condit
         -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_control.cmake"
     )
 endforeach()
+
+foreach(sample off_by_one out_of_bounds wrong_initial wrong_condition wrong_index
+               state_not_reset signed_overflow division_by_zero uninitialized_read unset_scalar
+               safe_limits division_overflow update_overflow)
+    add_test(NAME phase1-${sample} COMMAND ${CMAKE_COMMAND}
+        -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
+        -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}
+        -DCASE=${sample}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_bugs.cmake"
+    )
+endforeach()

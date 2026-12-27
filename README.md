@@ -2,6 +2,25 @@
 
 A debugger that shows why a C++ submission gives a wrong answer.
 
+## Phase 1 support
+
+The command-line tracer rewrites a copy of one C++17 file and saves a JSONL
+trace. The function reader can inspect a wider range of programs than the
+rewriter can instrument.
+
+| Area | Supported by the tracer | Outside the current subset |
+| --- | --- | --- |
+| Program | One parameterless `main`, nested scopes, basic `cin` and `cout` | General calls, recursion, user classes including `Solution` in the rewriter |
+| Data | Local `int`, fixed-size 1D `int` arrays, `vector<int>` | 2D arrays, nested indices, pointers, general strings, maps and sets |
+| Expressions | Integer arithmetic, simple assignments, scalar `+=` and `-=`, element `+=` | Nested assignments, increments inside indices |
+| Control | `if/else`, `for`, `while`, `break`, `continue`, short-circuit checks | Missing loop conditions, declarations or assignments in conditions |
+
+Warnings stop the checked program with status 3 and leave a partial trace.
+The warning's `line` refers to the original file. Its `value` is
+`out_of_bounds`, `uninitialized_read`, `signed_overflow` or `division_by_zero`.
+The arithmetic checks cover supported integer operations, including remainder
+by zero and the signed minimum divided by -1. They do not validate arbitrary C++.
+
 ## Tracer development environment
 
 With Docker running, build the image from the repository root.
@@ -96,9 +115,8 @@ it receives a value. Each event refers to the original source line.
 
 Use plain includes for `<iostream>`, `<vector>` or `<bits/stdc++.h>`.
 Preprocessing is restricted. Local names beginning with `bugnary` are reserved.
-Nested assignments are unsupported.
-Arithmetic must be defined for the supplied input. This command does not
-diagnose overflow or division by zero.
+Use defined arithmetic for output comparisons. A checked arithmetic error
+stops execution before the invalid operation.
 
 ## Trace one-dimensional arrays and vectors
 
@@ -143,3 +161,20 @@ in conditions. Condition declarations and assignments are rejected.
 The second sample deliberately uses `i <= 1` with a one-element array.
 Expect output `7` and status 3. The last warning points to the second true
 check, which allowed the invalid index.
+
+## Known-cause regression checks
+
+Run `ctest --test-dir /tmp/build -R phase1- --output-on-failure` in the
+built development container. The fixtures in `tests/bugs/` preserve the bugs
+on purpose. For defined executions, the tests compare stdout byte for byte
+and check the trace against the known cause. For undefined behavior, only
+the checked copy runs.
+
+| Sample | What the trace must show |
+| --- | --- |
+| `off_by_one.cpp` | The loop stops at index 1 and misses the second element. |
+| `out_of_bounds.cpp` | Index 2 is outside a two-element array. |
+| `wrong_initial.cpp` | The sum starts at 1 and ends at 8 instead of 7. |
+| `wrong_condition.cpp` | The comparison admits a negative number into a positive-only sum. |
+| `wrong_index.cpp` | With `i = 1`, the expression `a[i - 1]` reads element 0. |
+| `state_not_reset.cpp` | The second total includes the previous 4 and becomes 10 instead of 6. |
