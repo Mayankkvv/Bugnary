@@ -386,6 +386,48 @@ the same limits without depending on the tracer accepting unsupported APIs.
 They check kernel enforcement separately from language rejection. Docker
 isolation still relies on the host kernel and Docker daemon.
 
+## Debug a Solution method through the API
+
+Start MongoDB, Redis, the API and the worker as above. Rebuild the sandbox
+after updating the tracer with `docker build -t bugnary-sandbox:step12 -f sandbox/Dockerfile .`.
+Send an authenticated `POST /api/sessions` with this JSON body.
+
+```json
+{
+  "site": "leetcode",
+  "code": "class Solution { public: vector<int> pairAt(vector<int>& a, int target) { if (a[0] + a[1] == target) return {0, 1}; return {}; } };",
+  "input": "[2,7,11,15]\n9"
+}
+```
+
+The owner can poll `GET /api/sessions/:id`. When the status is `done`,
+`output` contains the answer as text, here `"[0,1]"`. The worker keeps
+output out of live status messages. To inspect the decision, use
+[Two Sum](tests/samples/solution.cpp) with the same input. Fetch
+`GET /api/sessions/:id/trace` and find the final `result` write. Request
+`GET /api/sessions/:id/slice?step=25` for that sample. The slice goes
+through the return on line 7 and the helper on line 2.
+
+- Supply one public entry method in `class Solution`. Define helpers inside
+  the class as private or protected methods. Omit `main`. Standard headers
+  for the supported types and `using namespace std` are provided.
+- Parameters and results can be `int`, `long long`, `bool`, `char`, `string`,
+  `vector<int>` or rectangular `vector<vector<int>>`. Named parameters
+  can also be mutable or const lvalue references. Return by value.
+  Helpers may return `void`. Data members, inheritance, overloaded public
+  entries and default arguments are unsupported.
+- Use one JSON value per line in declaration order. Use decimal integers,
+  `true` or `false`, quoted strings, a quoted single byte for a character,
+  arrays such as `[2,7]` or matrices such as `[[1,2],[3,4]]`.
+  Leave input empty for a method with no parameters. The wrapper reads
+  stdin at runtime. The rewriter never receives the input.
+- Bad arguments give `runtime_error` and an input diagnostic. Unsupported
+  methods and fields give `unsupported`. Compiler errors and trace events
+  refer to the submitted lines. The normal tracer and sandbox limits apply.
+
+Run `node --test tests/check_step29.mjs` for sandbox checks, then
+`npm test -w @bugnary/worker` for the API and queue integration.
+
 ## C++17 tracer support
 
 The command-line tracer rewrites a copy of one C++17 file and saves a JSONL
@@ -394,14 +436,14 @@ rewriter can instrument.
 
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
-| Program | One C++17 file with parameterless `main`, nested blocks, basic `cin` and `cout` | The LeetCode `Solution` wrapper, global and static storage, general preprocessor directives, arbitrary headers and library calls |
+| Program | One C++17 file with parameterless `main` or a `Solution` entry method, nested blocks, basic `cin` and `cout` | Global and static storage, general preprocessor directives, arbitrary headers and library calls |
 | Integers | Local `int` and `long long`, including const values, checked arithmetic, comparisons, scalar `+=` and `-=`, binary `min` and `max`, `abs` and `swap` | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments, nested assignments and `std::sort` |
 | Characters and strings | `char` and `std::string` values, mutable and const references, indexed bytes, input, concatenation, comparison and range loops | C-style character buffers, wide strings and other string methods such as `substr`, `find` and `erase` |
-| Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and Boolean references |
+| Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and free-function Boolean references |
 | Arrays | Fixed-size 1D and 2D `int` arrays, indexed reads, writes and compound updates | Other element types, variable-length arrays, higher dimensions, array parameters, incrementing an index inside an array subscript |
 | Vectors | `vector<int>` and `vector<long long>` with `size`, `empty`, `back`, `push_back` and `pop_back`. Rectangular 2D vectors of either integer type, runtime sizes, initializer lists, indexed operations, mutable and const references including rows | Matrix row insertion or resizing, other element types, ragged rows, higher dimensions, copying and whole-vector assignment, temporary vector arguments, iterators and methods including `at`, `resize`, `clear`, `begin` and `end` |
 | Control | `if/else`, `while`, range loops on named vectors and strings, `for` with a condition and optional `++`, `--`, `+=` or `-=`, `break`, `continue`, short-circuit checks and scalar `?:` | `do-while`, missing loop conditions, condition declarations and assignments, `if` initializers and `switch` |
-| Functions | Direct calls, recursion up to 64 active user calls, named `int`, `long long`, `bool`, `char` and `std::string` values, vector and text references, scalar, string and `void` returns | Other parameter and result types, numeric references, vectors by value, indirect calls, lambdas, member functions, default arguments and variadic functions |
+| Free functions | Direct calls, recursion up to 64 active user calls, named `int`, `long long`, `bool`, `char` and `std::string` values, vector and text references, scalar, string and `void` returns | Other parameter and result types, numeric references, vectors by value, indirect calls, lambdas, default arguments and variadic functions |
 
 Version 1 explicitly excludes user pointers, classes other than `Solution`,
 user templates, threads, file and network access, and map/set visualization.

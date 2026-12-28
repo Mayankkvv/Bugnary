@@ -1,6 +1,7 @@
 #include "trace_runtime.hpp"
 #include <charconv>
 #include <cstdlib>
+#include <iostream>
 #include <string_view>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/raw_ostream.h>
@@ -45,18 +46,43 @@ Runtime::Frame::Frame(Call &call, unsigned endLine, bool isVoid, std::initialize
         // References already have storage in the caller.
         if (arg.declaration) {
             Ref ref{log.current, arg.declaration, arg.name};
-            if (call.texts.count(index)) {
+            if (auto *items = std::get_if<Integers>(&arg.value)) {
+                auto copy = call.copies.find(index);
+                if (copy == call.copies.end()) {
+                    log.beginSequence(arg.line, ref, *items, true);
+                    log.initialize(arg.line, ref, *items, 1);
+                } else {
+                    auto shape = ref;
+                    shape.vector = true;
+                    shape.size = items->size();
+                    log.declare(arg.line, shape, {sizeRef(copy->second)});
+                    for (int i = 0; i < static_cast<int>(items->size()) && !log.overflow; ++i)
+                        log.write(arg.line, ref.element(i), (*items)[i], {copy->second.element(i)});
+                }
+            } else if (auto *rows = std::get_if<MatrixInts>(&arg.value)) {
+                auto copy = call.copies.find(index);
+                if (copy == call.copies.end()) log.matrix(arg.line, ref, *rows, true, 0, {}, {});
+                else {
+                    auto shape = ref;
+                    shape.vector = true;
+                    shape.size = rows->size();
+                    shape.columns = rows->empty() ? 0 : rows->front().size();
+                    log.declare(arg.line, shape, {sizeRef(copy->second)});
+                    for (int i = 0; i < static_cast<int>(rows->size()) && !log.overflow; ++i)
+                        for (int j = 0; j < static_cast<int>((*rows)[i].size()) && !log.overflow; ++j)
+                            log.write(arg.line, ref.element(i, j), (*rows)[i][j], {copy->second.element(i, j)});
+                }
+            } else if (std::holds_alternative<std::string>(arg.value)) {
+                if (!call.texts.count(index)) call.texts[index] = log.piece(std::get<std::string>(arg.value));
                 auto &text = call.texts.at(index);
                 text.value = std::get<std::string>(arg.value);
                 log.publishText(arg.line, ref, text, 0, false);
-                call.aliases.emplace(index, ref);
-                ++index;
-                continue;
+            } else {
+                auto step = log.emit(arg.line, log.current, ref.name, arg.value,
+                                     call.inputs[index], 0, "write", &ref);
+                log.lastWrite[ref.key()] = step;
             }
             call.aliases.emplace(index, ref);
-            auto step = log.emit(arg.line, log.current, ref.name, arg.value,
-                                 call.inputs[index], 0, "write", &ref);
-            log.lastWrite[ref.key()] = step;
         }
         ++index;
     }
@@ -64,6 +90,7 @@ Runtime::Frame::Frame(Call &call, unsigned endLine, bool isVoid, std::initialize
 
 void Runtime::Frame::record(unsigned line, Value value, std::initializer_list<Ref> refs) {
     returned = true;
+    call.returnLine = line;
     call.result = {log.current, 0, call.name + "()"};
     call.result.sourceStep = log.emit(line, log.current, call.name, value,
                                       log.dependencies(refs), 0, "return");
@@ -238,6 +265,12 @@ void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
 }
 
 // Preserve the C++ type at the JSON boundary, including call arguments.
+static json::Array jsonRow(const Integers &items) {
+    json::Array row;
+    for (int item : items) row.emplace_back(item);
+    return row;
+}
+
 static json::Value jsonValue(const Value &value) {
     return std::visit([](const auto &v) -> json::Value {
         if constexpr (std::is_same_v<std::decay_t<decltype(v)>, long long>)
@@ -247,10 +280,114 @@ static json::Value jsonValue(const Value &value) {
             if (byte < 128) return std::string(1, v);
             const char *hex = "0123456789ABCDEF";
             return std::string("\\x") + hex[byte >> 4] + hex[byte & 15];
+        } else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, MatrixInts>) {
+            json::Array rows;
+            for (const auto &row : v) rows.emplace_back(jsonRow(row));
+            return rows;
+        } else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, Integers>) {
+            return jsonRow(v);
         } else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, std::string>)
             return json::fixUTF8(v);
         else return json::Value(v);
     }, value);
+}
+
+namespace {
+struct ArgumentReader {
+    unsigned number;
+    llvm::StringRef rest;
+
+    [[noreturn]] void fail(const char *expected) const {
+        std::cerr << "input error: argument " << number << " expected " << expected << '\n';
+        std::exit(4);
+    }
+    bool take(llvm::StringRef token) {
+        rest = rest.ltrim(" \t\r");
+        return rest.consume_front(token);
+    }
+    template<class T> T integer(const char *expected) {
+        take("");
+        T value;
+        auto parsed = std::from_chars(rest.begin(), rest.end(), value);
+        auto digits = rest.drop_front(rest.starts_with("-") ? 1 : 0);
+        if (parsed.ec != std::errc{} || (digits.starts_with("0") && parsed.ptr > digits.begin() + 1))
+            fail(expected);
+        rest = rest.drop_front(parsed.ptr - rest.begin());
+        return value;
+    }
+    Integers row() {
+        if (!take("[")) fail("an int array");
+        Integers items;
+        if (!take("]")) {
+            do items.push_back(integer<int>("an int array")); while (take(","));
+            if (!take("]")) fail("an int array");
+        }
+        return items;
+    }
+    Value parse(const Value &type) {
+        if (std::holds_alternative<int>(type)) return integer<int>("int");
+        if (std::holds_alternative<long long>(type)) return integer<long long>("long long");
+        if (std::holds_alternative<bool>(type)) {
+            if (take("true")) return true;
+            if (take("false")) return false;
+            fail("true or false");
+        }
+        if (std::holds_alternative<Integers>(type)) return row();
+        if (std::holds_alternative<MatrixInts>(type)) {
+            if (!take("[")) fail("a matrix");
+            MatrixInts rows;
+            if (!take("]")) {
+                do {
+                    rows.push_back(row());
+                    if (rows.front().size() != rows.back().size()) fail("a rectangular matrix");
+                } while (take(","));
+                if (!take("]")) fail("a matrix");
+            }
+            return rows;
+        }
+        if (!rest.starts_with("\"")) fail("a quoted string");
+        auto parsed = json::parse(rest);
+        if (!parsed) {
+            llvm::consumeError(parsed.takeError());
+            fail("a JSON string");
+        }
+        rest = {};
+        auto text = parsed->getAsString();
+        if (!text) fail("a JSON string");
+        if (std::holds_alternative<char>(type)) {
+            if (text->size() != 1) fail("one byte for char");
+            return text->front();
+        }
+        return text->str();
+    }
+};
+}
+
+Value readArgument(unsigned number, Value type) {
+    std::string line;
+    if (!std::getline(std::cin, line)) ArgumentReader{number, {}}.fail("one value on its own line");
+    ArgumentReader reader{number, llvm::StringRef(line).trim(" \t\r")};
+    auto value = reader.parse(type);
+    if (!reader.rest.trim().empty()) reader.fail("one value without trailing characters");
+    return value;
+}
+
+void endArguments() {
+    std::string line;
+    while (std::getline(std::cin, line))
+        if (!llvm::StringRef(line).trim().empty()) {
+            std::cerr << "input error: unexpected extra argument\n";
+            std::exit(4);
+        }
+}
+
+void printAnswer(const Value &value) {
+    if (auto *wide = std::get_if<long long>(&value)) std::cout << *wide << '\n';
+    else {
+        std::string answer;
+        llvm::raw_string_ostream(answer) << jsonValue(value);
+        std::cout << answer << '\n';
+    }
 }
 
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,

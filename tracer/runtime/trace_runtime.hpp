@@ -17,7 +17,13 @@
 
 namespace trace {
 using Step = unsigned;
-using Value = std::variant<int, long long, bool, char, std::string, std::nullptr_t>;
+using Integers = std::vector<int>;
+using MatrixInts = std::vector<Integers>;
+using Value = std::variant<int, long long, bool, char, std::string, Integers, MatrixInts, std::nullptr_t>;
+
+Value readArgument(unsigned number, Value type);
+void endArguments();
+void printAnswer(const Value &value);
 
 // Frame IDs identify invocations. Declaration IDs identify source declarations.
 // Names are display labels only.
@@ -98,6 +104,12 @@ public:
         std::string name;
         std::vector<std::vector<Dependency>> inputs;
         std::map<unsigned, Ref> aliases;
+        std::map<unsigned, Ref> copies;
+        unsigned returnLine = 0;
+        template<class T> T copyVector(unsigned index, const T &items, Ref owner) {
+            copies.emplace(index, owner);
+            return items;
+        }
         std::vector<std::unique_ptr<Pin>> pins;
         void hold(const void *owner) { pins.push_back(std::make_unique<Pin>(log, owner)); }
         std::map<unsigned, Text> texts;
@@ -169,6 +181,19 @@ public:
     Step branch(unsigned line, unsigned frame, const std::string &condition,
                 bool value, std::initializer_list<Ref> reads = {}, Step controlledBy = 0);
     bool truncated() const { return overflow; }
+    template<class T> T vectorResult(const T &items, Ref ref, Ref &saved) {
+        auto inputs = std::make_shared<std::vector<Dependency>>();
+        inputs->push_back(dependency(sizeRef(ref)));
+        for (std::size_t i = 0; i < items.size() && !overflow; ++i) {
+            if constexpr (std::is_same_v<T, MatrixInts>) {
+                for (std::size_t j = 0; j < items[i].size(); ++j)
+                    inputs->push_back(dependency(ref.element(i, j)));
+            } else inputs->push_back(dependency(ref.element(i)));
+        }
+        saved = {};
+        saved.rowSources = std::move(inputs);
+        return items;
+    }
 
     // The generated block owns its guard. All exits, including break and
     // continue, restore the enclosing condition through the destructor.

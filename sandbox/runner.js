@@ -7,7 +7,7 @@ const compiler = [
   '/opt/bugnary/libtrace-runtime.a', '-lLLVM-18', '-o', '/tmp/program',
 ];
 
-export async function runJob({ code, input = '' }, limits = {}, onRunning = async () => {}) {
+export async function runJob({ code, input = '', site }, limits = {}, onRunning = async () => {}) {
   if (typeof code !== 'string' || typeof input !== 'string' ||
       Buffer.byteLength(code) > 65536 || Buffer.byteLength(input) > 262144)
     throw new RangeError('Invalid source or input size');
@@ -15,7 +15,7 @@ export async function runJob({ code, input = '' }, limits = {}, onRunning = asyn
   return withSandbox(limits, async ({ compile, run, read, limits }) => {
     const upload = await compile(['dd', 'of=/tmp/source.cpp', 'status=none'], code);
     if (upload.code !== 0) throw new Error('Could not stage source');
-    const rewrite = await compile(['/opt/bugnary/rewrite', '/tmp/source.cpp'], '', 4 * 1024 * 1024);
+    const rewrite = await compile(['/opt/bugnary/rewrite', '/tmp/source.cpp', ...(site === 'leetcode' ? ['--leetcode'] : [])], '', 4 * 1024 * 1024);
     if (rewrite.err.length > limits.outputBytes) return { status: 'output_limit', phase: 'compile' };
     if (rewrite.code !== 0) {
       const error = rewrite.err.toString();

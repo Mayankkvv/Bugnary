@@ -53,9 +53,9 @@ export function sessionsRouter(secret, enqueue, notify) {
     const id = sessionIdSchema.safeParse(req.params.id);
     if (!id.success) return res.status(400).json({ error: 'Invalid session ID' });
     const session = await Session.findOne({ _id: id.data, userId: req.user._id })
-      .select('status error');
+      .select('status error output');
     if (!session) return res.status(404).json({ error: 'Session not found' });
-    res.json({ id: session.id, status: session.status, error: session.error });
+    res.json({ id: session.id, status: session.status, error: session.error, output: session.output });
   });
 
   router.get('/:id/trace', async (req, res) => {

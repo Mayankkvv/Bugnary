@@ -60,7 +60,7 @@ class Instrumenter {
     std::vector<std::pair<const VarDecl *, const VarDecl *>> forwarded;
     std::map<const VarDecl *, SourceLocation> resized;
 
-    unsigned line(SourceLocation loc) const { return sm.getExpansionLineNumber(loc); }
+    unsigned line(SourceLocation loc) const { return sm.getPresumedLoc(sm.getExpansionLoc(loc)).getLine(); }
 
     std::string typeName(QualType type) const {
         return type.getAsString(ctx.getPrintingPolicy());
@@ -121,7 +121,9 @@ class Instrumenter {
 
     const VarDecl *vectorObject(const CXXMemberCallExpr *call) {
         auto *base = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
-        if (!isa<DeclRefExpr>(base) || (!vectorInt(base->getType()) && !stringType(base->getType())))
+        auto name = call->getMethodDecl()->getNameAsString();
+        bool matrixSize = (name == "size" || name == "empty") && vectorMatrix(base->getType());
+        if (!isa<DeclRefExpr>(base) || (!vectorInt(base->getType()) && !stringType(base->getType()) && !matrixSize))
             reject(call->getExprLoc(), "method " + call->getMethodDecl()->getNameAsString() + "()");
         auto *v = variable(base);
         if (!sequences.count(v) || pendingSequences.count(v))
@@ -227,7 +229,11 @@ class Instrumenter {
     std::string invoke(const CallExpr *call, Reads &reads) {
         auto loc = call->getExprLoc();
         auto *fn = call->getDirectCallee();
-        if (auto *member = dyn_cast<CXXMemberCallExpr>(call)) return vectorMethod(member, reads);
+        if (auto *member = dyn_cast<CXXMemberCallExpr>(call)) {
+            if (!fn || !sm.isWrittenInMainFile(fn->getLocation())) return vectorMethod(member, reads);
+            if (!isa<CXXThisExpr>(member->getImplicitObjectArgument()->IgnoreParenImpCasts()))
+                reject(loc, "method receiver");
+        }
         if (!fn || fn->isMain() || !fn->hasBody() || !fn->getIdentifier() ||
             !sm.isWrittenInMainFile(fn->getLocation()) || fn->getNumParams() != call->getNumArgs())
             reject(loc, fn ? "function " + fn->getQualifiedNameAsString() + "()" : "indirect call");
@@ -240,12 +246,23 @@ class Instrumenter {
             std::to_string(call->getNumArgs()) + "); ";
         bool returns = !fn->getReturnType()->isVoidType();
         if (returns) code += "auto bugnaryAnswer = ";
-        code += "::" + name + "(" + object;
+        auto *method = dyn_cast<CXXMethodDecl>(fn);
+        const char *receiver = !method ? "::" : method->isStatic() ? "Solution::" : "this->";
+        code += receiver + name + "(" + object;
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
             auto type = fn->getParamDecl(i)->getType();
             auto *actual = call->getArg(i)->IgnoreParenImpCasts();
             auto position = std::to_string(i);
-            if (type->isReferenceType() && character(type.getNonReferenceType()) &&
+            if (!type->isReferenceType() && (vectorInt(type) || vectorMatrix(type))) {
+                auto *source = unwrap(actual);
+                if (auto *ctor = dyn_cast<CXXConstructExpr>(source); ctor && ctor->getNumArgs())
+                    source = unwrap(ctor->getArg(0));
+                auto *v = variable(source);
+                code += ", " + object + ".copyVector(" + position + ", " + v->getNameAsString() +
+                        ", " + ref(v) + ")";
+                continue;
+            }
+            if (type->isReferenceType() && scalarType(type.getNonReferenceType()) &&
                 (isa<DeclRefExpr>(actual) || subscript(actual) || isBack(actual))) {
                 code += ", " + bindChar(actual, object, position);
                 continue;
@@ -254,7 +271,7 @@ class Instrumenter {
                 code += ", " + object + ".stringArgument(" + position + ", " + textExpression(actual) + ")";
                 continue;
             }
-            if (type->isReferenceType() && !character(type.getNonReferenceType())) {
+            if (type->isReferenceType() && !scalarType(type.getNonReferenceType())) {
                 code += ", " + bindVector(call->getArg(i), object, i);
                 auto *arg = call->getArg(i)->IgnoreParenImpCasts();
                 auto *param = fn->getDefinition()->getParamDecl(i);
@@ -275,6 +292,38 @@ class Instrumenter {
         return code + "}())";
     }
 
+    std::string solutionType(QualType type) {
+        if (scalarType(type) || stringType(type)) return scalarName(type);
+        if (!vectorInt(type) && !vectorMatrix(type)) return {};
+        auto *record = cast<ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
+        auto element = record->getTemplateArgs()[0].getAsType();
+        if (ctx.hasSameUnqualifiedType(element, ctx.IntTy)) return "::trace::Integers";
+        if (vectorMatrix(type) && solutionType(element) == "::trace::Integers") return "::trace::MatrixInts";
+        return {};
+    }
+
+    std::string vectorReturn(const Expr *expr, Reads &reads) {
+        auto *e = unwrap(expr);
+        if (auto *ctor = dyn_cast<CXXConstructExpr>(e)) {
+            if (!ctor->getNumArgs() || isa<CXXDefaultArgExpr>(ctor->getArg(0))) return "{}";
+            if (ctor->getNumArgs() > 1 && !isa<CXXDefaultArgExpr>(ctor->getArg(1)))
+                reject(e->getExprLoc(), "vector return constructor");
+            return vectorReturn(ctor->getArg(0), reads);
+        }
+        if (auto *list = dyn_cast<InitListExpr>(e)) {
+            std::string code = "{";
+            for (auto *item : list->inits()) code += vectorReturn(item, reads) + ",";
+            return code + "}";
+        }
+        if (isa<DeclRefExpr>(e) && (vectorInt(e->getType()) || vectorMatrix(e->getType()))) {
+            auto *v = variable(e);
+            auto saved = "bugnaryRead" + std::to_string(++snapshots);
+            reads.push_back(saved);
+            return "bugnaryLog.vectorResult(" + v->getNameAsString() + ", " + ref(v) + ", " + saved + ")";
+        }
+        return expression(e, reads);
+    }
+
     void returnStatement(const ReturnStmt *ret) {
         auto *value = ret->getRetValue();
         Reads reads;
@@ -290,10 +339,11 @@ class Instrumenter {
             code = "{ " + code + "return bugnaryFrame.finish(" + number + "); }";
         } else {
             if (!value) reject(loc, "missing return value");
-            auto arg = expression(value, reads);
-            std::string type = scalarName(function->getReturnType());
-            code = "return ([&]{ " + type + " bugnaryValue = (" + arg +
-                   "); return bugnaryFrame.finish(" + number + ", bugnaryValue, " +
+            auto result = function->getReturnType();
+            bool vector = vectorInt(result) || vectorMatrix(result);
+            auto arg = vector ? vectorReturn(value, reads) : "(" + expression(value, reads) + ")";
+            code = "return ([&]{ " + solutionType(result) + " bugnaryValue = " + arg +
+                   "; return bugnaryFrame.finish(" + number + ", bugnaryValue, " +
                    arguments(reads) + "); }())";
         }
         if (editor.ReplaceText(ret->getSourceRange(), code)) reject(loc, "return");
@@ -1200,15 +1250,65 @@ public:
     explicit Instrumenter(ASTContext &context)
         : ctx(context), sm(ctx.getSourceManager()), editor(sm, ctx.getLangOpts()) {}
 
-    std::string run() {
+    // Only AST identifiers and allowlisted type spellings enter the wrapper.
+    std::string wrapper(const CXXMethodDecl *entry) {
+        std::string code = "\nint main() {\n", arguments;
+        unsigned i = 0;
+        for (auto *param : entry->parameters()) {
+            auto type = solutionType(param->getType().getNonReferenceType());
+            auto number = std::to_string(++i);
+            auto name = "bugnaryInput" + number;
+            code += "    auto " + name + " = ::std::get<" + type + ">(::trace::readArgument(" +
+                    number + ", ::trace::Value{::std::in_place_type<" + type + ">}));\n";
+            arguments += ", " + name;
+        }
+        auto name = entry->getNameAsString();
+        return code + "    ::trace::endArguments();\n"
+            "    ::trace::Runtime log(\"trace.jsonl\");\n"
+            "    ::trace::Runtime::Call call(log, " + std::to_string(line(entry->getLocation())) +
+            ", \"" + name + "\", " + std::to_string(i) + ");\n"
+            "    auto *output = ::std::cout.rdbuf(::std::cerr.rdbuf());\n"
+            "    auto answer = Solution{}." + name + "(call" + arguments + ");\n"
+            "    log.write(call.returnLine, {log.frame(), 1, \"result\"}, answer, {call.result});\n"
+            "    ::std::cout.rdbuf(output);\n"
+            "    ::trace::printAnswer(answer);\n}\n";
+    }
+
+    std::string run(bool required = false) {
         auto file = sm.getMainFileID();
         bool found = false;
+        const CXXMethodDecl *entry = nullptr;
+        std::vector<Decl *> work;
         for (auto *decl : ctx.getTranslationUnitDecl()->decls()) {
             if (decl->isImplicit() || !sm.isWrittenInMainFile(sm.getExpansionLoc(decl->getLocation()))) continue;
             if (auto *use = dyn_cast<UsingDirectiveDecl>(decl))
                 if (use->getNominatedNamespace()->isStdNamespace()) continue;
-            if (auto *record = dyn_cast<CXXRecordDecl>(decl))
+            if (auto *record = dyn_cast<CXXRecordDecl>(decl)) {
+                if (record->isClass() && record->getIdentifier() && record->getName() == "Solution" && record->isThisDeclarationADefinition()) {
+                    if (record->getNumBases()) reject(record->getLocation(), "Solution inheritance");
+                    for (auto *d : record->decls()) {
+                        if (d->isImplicit() || isa<AccessSpecDecl>(d)) continue;
+                        if (isa<FieldDecl>(d) || isa<VarDecl>(d))
+                            reject(d->getLocation(), "member variable " + cast<NamedDecl>(d)->getNameAsString());
+                        auto *method = dyn_cast<CXXMethodDecl>(d);
+                        if (!method || !method->getIdentifier() || !method->doesThisDeclarationHaveABody() ||
+                            method->isVirtual() || method->getRefQualifier() != RQ_None)
+                            reject(d->getLocation(), "Solution member");
+                        if (method->getAccess() == AS_public) {
+                            if (entry) reject(d->getLocation(), "multiple public Solution methods");
+                            entry = method;
+                        }
+                        work.push_back(method);
+                    }
+                    if (!entry) reject(record->getLocation(), "missing public Solution method");
+                    continue;
+                }
                 reject(record->getLocation(), record->getKindName().str() + " " + record->getNameAsString());
+            }
+            work.push_back(decl);
+        }
+        if (required && !entry) reject(sm.getLocForStartOfFile(file), "missing class Solution");
+        for (auto *decl : work) {
             if (auto *global = dyn_cast<VarDecl>(decl))
                 reject(global->getLocation(), "global " + typeName(global->getType()));
             if (isa<TemplateDecl>(decl)) reject(decl->getLocation(), "template");
@@ -1217,11 +1317,18 @@ public:
                 fn->isConstexpr() || fn->getName().starts_with("bugnary"))
                 reject(decl->getLocation(), decl->getDeclKindName());
             auto result = fn->getReturnType();
-            if (!result->isVoidType() && !scalarType(result) && !(stringType(result) && !result->isReferenceType()))
+            if (isa<CXXMethodDecl>(fn)) {
+                if (result->isReferenceType() || (solutionType(result).empty() && (fn == entry || !result->isVoidType())))
+                    reject(fn->getLocation(), "Solution return type " + typeName(result));
+            } else if (!result->isVoidType() && !scalarType(result) && !(stringType(result) && !result->isReferenceType()))
                 reject(fn->getLocation(), "return type " + typeName(result));
             for (auto *p : fn->parameters()) {
                 auto type = p->getType();
-                if (type->isReferenceType()) {
+                if (isa<CXXMethodDecl>(fn)) {
+                    auto base = type.getNonReferenceType();
+                    if (type->isRValueReferenceType() || base.isVolatileQualified() || solutionType(base).empty())
+                        reject(p->getLocation(), "Solution parameter " + typeName(type));
+                } else if (type->isReferenceType()) {
                     auto base = type->getPointeeType();
                     if (!type->isLValueReferenceType() || base.isVolatileQualified() ||
                         (!vectorInt(base) && !vectorMatrix(base) && !stringType(base) && !character(base)))
@@ -1234,6 +1341,7 @@ public:
                     reject(p->getLocation(), "function parameter");
             }
             if (fn->isMain()) {
+                if (entry) reject(fn->getLocation(), "main with Solution");
                 if (fn->getNumParams()) reject(fn->getLocation(), "main parameters");
             } else {
                 auto type = fn->getTypeSourceInfo()->getTypeLoc().getAs<FunctionTypeLoc>();
@@ -1265,15 +1373,15 @@ public:
                     auto name = p->getNameAsString();
                     auto value = name;
                     unsigned declaration = ids.at(p);
-                    if (stringType(p->getType())) sequences.insert(p);
+                    auto base = p->getType().getNonReferenceType();
+                    if (stringType(base) || vectorInt(base) || vectorMatrix(base)) sequences.insert(p);
+                    if (vectorMatrix(base)) matrices.insert(p);
                     std::string declared = std::to_string(declaration);
                     if (p->getType()->isReferenceType()) {
-                        if (!character(p->getType().getNonReferenceType())) sequences.insert(p);
-                        if (vectorMatrix(p->getType()->getPointeeType())) matrices.insert(p);
                         auto bound = "bugnaryCaller.bound(" + std::to_string(p->getFunctionScopeIndex()) + ")";
                         declared = "(" + bound + " ? 0u : " + declared + "u)";
                         value = "\"&\" + " + ref(p) + ".label()";
-                        if (stringType(p->getType()) || character(p->getType().getNonReferenceType()))
+                        if (isa<CXXMethodDecl>(fn) || stringType(base) || character(base))
                             value = "(" + bound + " ? ::trace::Value(" + value + ") : ::trace::Value(" + name + "))";
                     }
                     setup += "{\"" + name + "\", " + declared + ", " +
@@ -1302,7 +1410,7 @@ public:
                 setup += "\n    ::std::cin.exceptions(::std::ios::failbit | ::std::ios::badbit);";
             after(body->getLBracLoc(), setup);
         }
-        if (!found) reject(sm.getLocForStartOfFile(file), "missing main");
+        if (!found && !entry) reject(sm.getLocForStartOfFile(file), "missing main");
         // A row can pass through several helpers or recursive calls. Growing
         // or shrinking it would make the fixed-width matrix view incorrect.
         bool changed;
@@ -1318,17 +1426,19 @@ public:
         std::string result = "#include \"trace_runtime.hpp\"\n";
         llvm::raw_string_ostream out(result);
         editor.getEditBuffer(file).write(out);
+        if (entry) out << wrapper(entry);
         return result;
     }
 };
 } // namespace
 
-std::string rewriteMain(ASTContext &context) {
-    return Instrumenter(context).run();
+std::string rewriteMain(ASTContext &context, bool required) {
+    return Instrumenter(context).run(required);
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 1;
+    bool required = argc == 3 && llvm::StringRef(argv[2]) == "--leetcode";
+    if (argc != 2 && !required) return 1;
     auto file = llvm::MemoryBuffer::getFile(argv[1]);
     if (!file) { llvm::errs() << file.getError().message() << "\n"; return 1; }
     auto source = (*file)->getBuffer();
@@ -1354,11 +1464,19 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+    std::string prepared;
+    if (required || (source.contains("Solution") && source.contains("class"))) {
+        prepared = "#include <vector>\n#include <algorithm>\n#include <string>\n#include <iostream>\n"
+                   "#include <cstdlib>\n#include <utility>\n#include <climits>\n"
+                   "using namespace std;\n#line 1 \"source.cpp\"\n";
+        prepared += source.str();
+        source = prepared;
+    }
     auto ast = tooling::buildASTFromCodeWithArgs(source,
         {"-std=c++17", "-Wno-vla-cxx-extension", "-resource-dir=" CLANG_RESOURCE_DIR}, "source.cpp");
     if (!ast || ast->getDiagnostics().hasErrorOccurred()) return 1;
     try {
-        llvm::outs() << rewriteMain(ast->getASTContext());
+        llvm::outs() << rewriteMain(ast->getASTContext(), required);
     } catch (const std::exception &error) {
         llvm::errs() << error.what() << "\n";
         return 1;

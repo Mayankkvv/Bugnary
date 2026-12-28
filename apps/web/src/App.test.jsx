@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { io } from 'socket.io-client';
 import App from './App.jsx';
+import { useLayoutEffect, useState } from 'react';
+import Timeline from './components/Timeline.jsx';
 
 vi.mock('socket.io-client', () => ({ io: vi.fn() }));
 let socket;
@@ -217,6 +219,19 @@ test('buttons and slider select event details, highlight and scroll the submitte
     if (original) HTMLElement.prototype.scrollIntoView = original;
     else delete HTMLElement.prototype.scrollIntoView;
   }
+});
+
+test('keyboard is ready at commit and preserves two key presses before rerender', () => {
+  function Player() {
+    const [index, select] = useState(0);
+    useLayoutEffect(() => {
+      for (let i = 0; i < 2; ++i)
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    }, []);
+    return <Timeline events={events} index={index} select={select} />;
+  }
+  render(<Player />);
+  expect(screen.getByRole('slider').value).toBe('3');
 });
 
 test('keyboard navigation clamps at the ends and leaves typing alone', async () => {

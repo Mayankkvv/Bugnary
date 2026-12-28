@@ -61,9 +61,9 @@ function get(id, suffix = '', token = owner) {
   return api.get('/api/sessions/' + id + suffix).set('Authorization', token);
 }
 
-async function submit(source, input = '', token = owner) {
+async function submit(source, input = '', token = owner, site = 'web') {
   const { body } = await api.post('/api/sessions').set('Authorization', token)
-    .send({ site: 'web', code: source, input }).expect(201);
+    .send({ site, code: source, input }).expect(201);
   expect(body.status).toBe('queued');
   return body.id;
 }
@@ -251,4 +251,35 @@ test('reclaims an interrupted running session and ignores completed redelivery',
   expect(await TraceChunk.countDocuments({ sessionId: id })).toBe(1);
   const chunk = await get(id, '/trace').expect(200);
   expect(chunk.body.events.at(-1).step).toBe(12);
+}, 70000);
+
+test('Solution result and slice survive the real queue and retain source lines', async () => {
+  const token = await account('solution');
+  const source = await readFile(new URL('../../../tests/samples/solution.cpp', import.meta.url), 'utf8');
+  const id = await submit(source, '[2,7,11,15]\n9', token, 'leetcode');
+  expect((await finish(id, 'done', token)).output).toBe('[0,1]');
+  await get(id, '', other).expect(404);
+  const { events } = (await get(id, '/trace', token).expect(200)).body;
+  expect(events[0]).toMatchObject({ type: 'call', target: 'twoSum', line: 4 });
+  expect(events.at(-1)).toMatchObject({ type: 'write', target: 'result', line: 7, value: [0, 1] });
+  const path = '/slice?step=' + events.at(-1).step;
+  await get(id, path, other).expect(404);
+  const { body } = await get(id, path, token).expect(200);
+  expect(body).toMatchObject({ missing: [], truncated: false });
+  expect(body.steps).toEqual([2, 3, 6, 7, 9, 10, 12, 16, 17, 18, 20, 21, 25]);
+  expect(body.edges).toContainEqual({ from: 20, to: 21, kind: 'condition' });
+  expect(events[17]).toMatchObject({ type: 'return', target: 'add', line: 2, value: 9 });
+}, 70000);
+
+test.each([
+  ['input', 'public: int f(int x) { return x; }', 'runtime_error', /input error: argument 1 expected int/],
+  ['field', 'int count; public: int f() { return count; }', 'unsupported', /member variable count at line 2/],
+  ['signature', 'public: double f() { return 1; }', 'unsupported', /return type double at line 2/],
+  ['syntax', 'public: int f() { return missing; }', 'compile_error', /source.cpp:2:/],
+])('Solution reports %s errors through the API', async (name, method, status, message) => {
+  const token = await account('solution-' + name);
+  const id = await submit('class Solution {\n' + method + '\n};', 'oops', token, 'leetcode');
+  const response = await finish(id, status, token);
+  expect(response.error).toMatch(message);
+  expect(response.output).toBeUndefined();
 }, 70000);

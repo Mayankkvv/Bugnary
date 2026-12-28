@@ -17,6 +17,8 @@ function outcome(result) {
     case 'timeout': return { status: 'timeout', error: 'Time limit exceeded' };
     case 'output_limit': return { status: 'runtime_error', error: 'Output limit exceeded' };
     case 'runtime_error': {
+      if (result.exitCode === 4 && result.error?.startsWith('input error:'))
+        return { status: 'runtime_error', error: result.error.trim().slice(0, MAX_ERROR_LENGTH) };
       const last = result.trace?.at(-1);
       const error = last?.type === 'warning' ? last.value + ' at line ' + last.line
         : result.oomKilled ? 'Memory limit exceeded' : 'Program exited with an error';
@@ -50,7 +52,7 @@ export async function processSession(job, sandbox = runJob, publish) {
     { _id: sessionId, status: { $in: ['queued', 'compiling', 'running', 'failed'] } },
     { $set: { status: 'compiling', error: null }, $inc: { __v: 1 } },
     { returnDocument: 'after' },
-  ).select('code input __v').lean();
+  ).select('code input site __v').lean();
   if (!session) return;
 
   const generation = session.__v;
@@ -58,15 +60,16 @@ export async function processSession(job, sandbox = runJob, publish) {
   async function transition(state) {
     const update = await Session.updateOne(claim, state);
     if (!update.matchedCount) throw new Error(failure);
-    await publish(sessionId, state);
+    await publish(sessionId, { status: state.status, error: state.error });
   }
   try {
     await publish(sessionId, { status: 'compiling' });
     await TraceChunk.deleteMany({ sessionId, generation: { $lt: generation } });
-    const result = await sandbox({ code: session.code, input: session.input }, {}, async () => {
+    const result = await sandbox({ code: session.code, input: session.input, site: session.site }, {}, async () => {
       await transition({ status: 'running' });
     });
     const final = outcome(result);
+    if (session.site === 'leetcode' && final.status === 'done') final.output = result.output.trimEnd();
     const traceChunkCount = await storeTrace(sessionId, generation, result.trace ?? []);
     await transition({ ...final, traceChunkCount });
   } catch {

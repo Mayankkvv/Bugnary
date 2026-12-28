@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import { displayValue } from '../displayValue.js';
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, TriangleAlert } from 'lucide-react';
 
@@ -19,19 +19,23 @@ function details(event) {
 export default function Timeline({ events, index, select }) {
   const last = events.length - 1;
   const event = events[index];
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (last < 1) return;
     function navigate(e) {
       if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing ||
           e.target.isContentEditable || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
-      const positions = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: last };
-      if (!Object.hasOwn(positions, e.key)) return;
+      const key = e.key;
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
       e.preventDefault();
-      select(Math.max(0, Math.min(last, positions[e.key])));
+      select(current => {
+        if (key === 'Home') return 0;
+        if (key === 'End') return last;
+        return Math.max(0, Math.min(last, current + (key === 'ArrowLeft' ? -1 : 1)));
+      });
     }
     window.addEventListener('keydown', navigate);
     return () => window.removeEventListener('keydown', navigate);
-  }, [last, index, select]);
+  }, [last, select]);
 
   if (!event) return <p className="notice">No trace events were recorded.</p>;
   return <section className="timeline" aria-label="Trace timeline">
