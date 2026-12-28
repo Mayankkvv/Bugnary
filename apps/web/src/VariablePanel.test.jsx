@@ -24,6 +24,32 @@ const scalar = () => panel().getByText('x').parentElement.querySelector('.cell-v
 const matrix = { ...a, size: undefined, rows: 2, columns: 3, step: 1 };
 const write = { type: 'write', frame: 1, declaration: 2, row: 1, column: 2, target: 'a[1][2]', line: 4 };
 
+test('vector pop and re-push restore the right size, value and write when rewinding', () => {
+  const inspect = vi.fn();
+  const push = { frame: 2, ownerFrame: 1, declaration: 2, type: 'write', line: 8,
+    operation: 'push_back', newSize: 1, target: 'a[0]', index: 0 };
+  render(<Viewer inspect={inspect} events={[
+    { ...a, kind: 'vector', size: 0, step: 1 },
+    { ...push, step: 2, value: 4 },
+    { frame: 2, ownerFrame: 1, declaration: 2, type: 'write', line: 9,
+      operation: 'pop_back', newSize: 0, target: 'a.size()', step: 3, value: 0 },
+    { ...push, step: 4, value: 9 },
+  ]} />);
+  expect(panel().getByText('Empty')).toBeTruthy();
+  click('Last');
+  fireEvent.click(cell('a[0]'));
+  expect(inspect).toHaveBeenLastCalledWith({ target: 'a[0]', step: 4 });
+  click('Back');
+  expect(panel().getByText('vector [0]')).toBeTruthy();
+  expect(panel().queryByLabelText('a[0]')).toBeNull();
+  click('Back');
+  expect(cell('a[0]').firstChild.textContent).toBe('4');
+  fireEvent.click(cell('a[0]'));
+  expect(inspect).toHaveBeenLastCalledWith({ target: 'a[0]', step: 2 });
+  click('Next');
+  expect(panel().getByText('Empty')).toBeTruthy();
+});
+
 test.each(['vector', 'array'])('%s cells replay values, access and slice roots in both directions', kind => {
   const inspect = vi.fn();
   render(<Viewer inspect={inspect} events={[

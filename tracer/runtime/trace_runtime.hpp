@@ -36,6 +36,8 @@ struct Ref {
 
     Step sourceStep = 0;
     std::shared_ptr<const std::vector<Dependency>> rowSources;
+    // A structural write updates the shape without redeclaring the sequence.
+    std::optional<std::size_t> newSize = std::nullopt;
     // A vector reference may already denote one row of its owning matrix.
     Ref element(int i, std::optional<int> col = std::nullopt) const {
         Ref result = *this;
@@ -142,14 +144,23 @@ public:
         ~Scope() { log.active = previous; }
     };
 
-    int observe(int value, std::initializer_list<Ref> refs) {
+    template<class T>
+    T observe(T value, std::initializer_list<Ref> refs) {
         appendReads(operands, refs);
         return value;
     }
-    int change(unsigned line, Ref ref, int &value, int delta, bool postfix);
+    int change(unsigned line, Ref ref, int &value, int delta, bool postfix, Ref *capture = nullptr);
     bool check(unsigned line, const std::string &condition, Step &step, bool result);
     void resetSequence(const Ref &ref);
-    void declare(unsigned line, const Ref &ref);
+    void declare(unsigned line, const Ref &ref, std::initializer_list<Ref> reads = {});
+    std::size_t length(const std::vector<int> &items, Ref ref, unsigned line, Ref &saved);
+    int lastIndex(const std::vector<int> &items, Ref ref, unsigned line, Ref &saved);
+    void push(std::vector<int> &items, Ref ref, unsigned line, int value, std::initializer_list<Ref> reads);
+    void pop(std::vector<int> &items, Ref ref, unsigned line);
+    // Do not let a large size_t expression wrap back to a valid int index.
+    static int narrowIndex(std::size_t value) {
+        return value > std::numeric_limits<int>::max() ? -1 : static_cast<int>(value);
+    }
     template<class T> T checked(const T &value, const Ref &ref, unsigned line) {
         if (!lastWrite.count(ref.key())) stop(line, ref, "uninitialized_read");
         return value;
@@ -190,11 +201,15 @@ public:
         ref.size = std::size(items);
         ref.vector = !std::is_array_v<Sequence>;
         if (!initialized || !*ref.size) {
-            declare(line, ref);
+            declare(line, ref, reads);
             return;
         }
         ref.index = 0;
-        write(line, ref, items[0], reads);
+        auto step = write(line, ref, items[0], reads);
+        if (ref.vector) {
+            ref.index.reset();
+            lastWrite[ref.key()] = step;
+        }
     }
 
     template<class Sequence>

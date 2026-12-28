@@ -399,7 +399,7 @@ rewriter can instrument.
 | Characters and strings | Character literals and literal text in output | `char` variables, parameters and results, character buffers, `std::string` storage, input, indexing, mutation, concatenation and methods |
 | Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and Boolean references |
 | Arrays | Fixed-size 1D and 2D `int` arrays, indexed reads, writes and compound updates | Other element types, variable-length arrays, higher dimensions, array parameters, incrementing a cell or an index inside a subscript |
-| Vectors | Fixed-shape `vector<int>` and rectangular `vector<vector<int>>`, runtime sizes, initializer lists, indexed operations, mutable and const references including rows | Other element types, ragged rows, higher dimensions, copying and whole-vector assignment, temporary arguments, iterators and methods including `size`, `empty`, `at`, `push_back`, `pop_back`, `resize`, `clear`, `begin` and `end` |
+| Vectors | `vector<int>` with `size`, `empty`, `back`, `push_back` and `pop_back`. Rectangular `vector<vector<int>>`, runtime sizes, initializer lists, indexed operations, mutable and const references including rows | Matrix row insertion or resizing, other element types, ragged rows, higher dimensions, copying and whole-vector assignment, temporary vector arguments, iterators and methods including `at`, `resize`, `clear`, `begin` and `end` |
 | Control | `if/else`, `while`, conventional `for` with a condition and optional scalar increment or decrement, `break`, `continue`, short-circuit checks | Range-based `for`, `do-while`, missing loop conditions, general loop updates such as `i += 2`, condition declarations and assignments, `if` initializers, `switch` and `?:` |
 | Functions | Direct calls, recursion up to 64 active user calls, named `int` and `bool` values, vector references, `int`, `bool` and `void` returns | Other parameter and result types, scalar references, vectors by value, indirect calls, lambdas, member functions, default arguments and variadic functions |
 
@@ -424,7 +424,7 @@ answer back to the base return at step 17. Run `npm.cmd run test:e2e` to
 refresh the local screenshots in `build/phase4/`.
 
 CTest compares original and instrumented stdout and exit status on the
-defined inputs for 22 programs in `tests/samples` and 9 in `tests/bugs`.
+defined inputs for 23 programs in `tests/samples` and 10 in `tests/bugs`.
 This includes the nested calls in `basic.cpp` and safe mode 0 of
 `matrix_bounds.cpp`. For unsafe inputs the tests check warnings and safe
 stops without executing the invalid original. The hand-instrumented
@@ -434,7 +434,7 @@ fixtures are outside the output comparison.
 Warnings stop the checked program with status 3 and leave a partial trace.
 The warning's `line` refers to the original file. Its `value` is
 `out_of_bounds`, `uninitialized_read`, `signed_overflow`, `invalid_shift`,
-`division_by_zero`, `recursion_depth` or `missing_return`.
+`division_by_zero`, `empty_vector`, `recursion_depth` or `missing_return`.
 The arithmetic checks cover supported integer operations, including remainder
 by zero and the signed minimum divided by -1. They do not validate arbitrary C++.
 
@@ -577,8 +577,8 @@ The fix in a correct factorial would be to return 1 there.
 Functions can take `vector<int>&`, `const vector<int>&`,
 `vector<vector<int>>&` and `const vector<vector<int>>&`. Pass a named
 vector, an existing vector reference or a row such as `board[i]`. The
-tracer supports indexed operations on fixed-size vectors. Temporaries,
-resizing and other reference parameter types are outside this subset.
+tracer tracks changes to the original vector across calls. Temporary
+vectors and other reference parameter types are outside this subset.
 
 Passing a vector by reference creates no copy or parameter write. If
 two parameters refer to the same vector, both use the original name,
@@ -624,6 +624,30 @@ Before an invalid access, the runtime saves a warning with the original line
 and element name. Its value is `out_of_bounds` or `uninitialized_read`.
 Both stop execution with status 3. The runner reports the output directory
 so you can inspect the partial trace.
+
+### Growing and shrinking a vector
+
+On a named `vector<int>` or reference, use `size()`, `empty()` and `back()`.
+Mutable vectors also support writing to `back()`, `push_back(value)` and
+`pop_back()`. The tracer evaluates the argument once, including calls,
+`v.push_back(i++)` and `v.push_back(v[0])`. An empty `back()` or `pop_back()`
+stops with an `empty_vector` warning at the source line.
+
+Each push or pop records a write with `operation` and `newSize`. A push
+records the new cell. A pop records the new size and removes the last
+cell from replay. Size reads link to the last structural write or the
+initial shape. Stepping back restores both values and dependency links.
+
+Submit `tests/bugs/vector_pop.cpp` with no input and expected output `1`.
+The buggy output is `0`. Choose **Last** and click `remaining`. The slice
+shows both pushes and both pops. Select step 6 on line 7, then **Back**
+to see the value 4 that the extra pop removed. The correct backtracking
+example is `tests/samples/vector_methods.cpp`.
+
+Matrix shape stays fixed. Adding a row can invalidate references to
+existing rows, and resizing a row can break the rectangular table.
+The tracer rejects these operations with a source line, including calls
+that forward a row to a helper that could resize it.
 
 ## Trace 2D tables and 0/1 knapsack
 

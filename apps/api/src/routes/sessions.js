@@ -95,7 +95,7 @@ export function sessionsRouter(secret, enqueue, notify) {
       if (!chunks.has(index)) {
         const chunk = await TraceChunk.findOne({
           sessionId: owner._id, generation: owner.__v, index,
-        }).select('events.step events.type events.reads.fromStep events.controlledBy').lean();
+        }).select('events.step events.type events.kind events.reads.fromStep events.controlledBy').lean();
         chunks.set(index, new Map((chunk?.events ?? []).map(event => [event.step, event])));
       }
       return chunks.get(index).get(step);

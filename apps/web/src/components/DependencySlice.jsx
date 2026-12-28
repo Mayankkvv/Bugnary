@@ -57,7 +57,10 @@ export default function DependencySlice({ selection, events, sessionId, token, e
               <button className="slice-item" aria-current={index === position ? 'step' : undefined}
                 onClick={() => select(position)}>
                 <span>Step {n}</span>{' '}<span>Line {event.line}</span>{' '}
-                <code>{event.target} = {String(event.value ?? '?')}</code>{' '}
+                <code>{event.type === 'declare' && event.kind === 'vector'
+                  ? event.target + '.size() = ' + (event.size ?? event.rows)
+                  : event.target + ' = ' + String(event.value ?? '?')}</code>{' '}
+                {event.operation && <small>{event.operation} · size {event.newSize}</small>}
                 <span className="links">
                   {n === step && <small>Selected write</small>}
                   {outgoing.get(n)?.map(({ kind, to }) =>

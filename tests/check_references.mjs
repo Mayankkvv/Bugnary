@@ -25,6 +25,51 @@ async function run(path, expected) {
   return { trace, get, state, slice };
 }
 
+test('size slice reaches the extra pop in the helper and restores both cells on rewind', async () => {
+  const { get, state, slice } = await run('bugs/vector_pop.cpp', '0\n');
+  assert.deepEqual((await slice(10)).map(e => e.step), [1, 2, 3, 5, 6, 10]);
+  assert.deepEqual([get(6).operation, get(6).line, get(6).ownerFrame], ['pop_back', 7, 1]);
+  assert.equal(get(10).reads[0].fromStep, 6);
+  const path = step => state(step).find(v => v.name === 'path');
+  assert.equal(path(10).size, 0);
+  assert.equal(path(10).lastWrites.size, 0);
+  assert.deepEqual([...path(5).values.values()], [4]);
+  assert.deepEqual([...path(3).values.values()], [4, 9]);
+  assert.equal(path(1).size, 0);
+});
+
+test('self-push, one argument evaluation, const back and recursive backtracking', async () => {
+  const { trace, state, slice, get } = await run('samples/vector_methods.cpp', '0 7 8 4:1 3:2 2 8\n10 11\n');
+  assert.equal(trace.filter(e => e.type === 'call' && e.target === 'next').length, 1);
+  const changes = trace.filter(e => e.operation);
+  assert.deepEqual(changes.map(e => e.newSize), [1, 2, 3, 4, 3, 2, 3]);
+  assert.equal(get(changes[6].reads[0].fromStep).value, 10);
+  assert.ok((await slice(changes[1].step)).includes(changes[0]));
+  const values = step => [...state(step).find(v => v.name === 'v').values.values()];
+  assert.deepEqual(values(changes[5].step), [7, 8]);
+  assert.deepEqual(values(changes[3].step), [7, 8, 2, 1]);
+  assert.deepEqual(values(changes[1].step), [7, 7]);
+});
+
+test('size arithmetic cannot wrap a large subscript to index zero', async () => {
+  const code = `#include <vector>
+int main() { std::vector<int> a{1}; int x = a[a.size() * 4294967296]; }`;
+  const { status, trace } = await runJob({ code });
+  assert.equal(status, 'runtime_error');
+  assert.equal(trace.at(-1).value, 'out_of_bounds');
+});
+
+test('forwarded matrix row cannot be resized through an alias', async () => {
+  const code = `#include <vector>
+using namespace std;
+void grow(vector<int>& v) { v.push_back(1); }
+void forwardRow(vector<int>& row) { grow(row); }
+int main() { vector<vector<int>> m{{1}}; forwardRow(m[0]); }`;
+  const { status, error } = await runJob({ code });
+  assert.equal(status, 'unsupported');
+  assert.match(error, /matrix row resize at line 3/);
+});
+
 test('two aliases share one caller cell, including across a later mutation in the same expression', async () => {
   const { get, state, slice } = await run('samples/vector_alias.cpp', '7 13\n');
   const data = step => state(step).find(v => v.name === 'data');

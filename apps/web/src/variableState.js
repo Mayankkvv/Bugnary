@@ -43,6 +43,16 @@ export function variableState(events, index) {
       });
     }
     const variable = variables.get(key);
+    if (e.newSize != null) {
+      // Resize the existing object, including writes made through an alias.
+      variable.size = e.newSize;
+      if (i === index) variable.sizeWritten = true;
+      if (e.operation === 'pop_back') {
+        variable.values.delete(e.newSize);
+        variable.lastWrites.delete(e.newSize);
+        continue;
+      }
+    }
     if (e.type === 'write') {
       const cell = cellKey(e);
       variable.values.set(cell, e.value);
@@ -54,10 +64,14 @@ export function variableState(events, index) {
   const current = events[index];
   for (const read of current.reads ?? []) {
     const source = identity(read) ? read : events[read.fromStep - 1];
-    variables.get(identity(source))?.reads.add(cellKey(source));
+    const variable = variables.get(identity(source));
+    if (variable && read.ref?.endsWith('.size()')) variable.sizeRead = true;
+    else variable?.reads.add(cellKey(source));
   }
   if (current.type === 'read' || (current.type === 'warning' && current.value === 'uninitialized_read')) {
-    variables.get(identity(current))?.reads.add(cellKey(current));
+    const variable = variables.get(identity(current));
+    if (variable && current.target?.endsWith('.size()')) variable.sizeRead = true;
+    else variable?.reads.add(cellKey(current));
   }
   // Keep tables visible above the scalar loop counters and input arrays.
   const ordered = [...variables.values()].sort((a, b) => Number(b.rows != null) - Number(a.rows != null));

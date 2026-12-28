@@ -124,14 +124,21 @@ Step Runtime::branch(unsigned line, unsigned frame, const std::string &condition
     return emit(line, frame, condition, value, dependencies(reads), controlledBy, "branch");
 }
 
-int Runtime::change(unsigned line, Ref ref, int &value, int delta, bool postfix) {
+int Runtime::change(unsigned line, Ref ref, int &value, int delta, bool postfix, Ref *capture) {
     // Snapshot the dependency when the operand is consumed. A later write
     // in the same condition must not change the meaning of a postfix read.
     int old = checked(value, ref, line);
-    if (postfix) observe(old, {ref});
+    auto record = [&] {
+        if (capture) {
+            *capture = ref;
+            capture->sourceStep = dependency(ref).from;
+        } else appendReads(operands, {ref});
+    };
+    if (postfix) record();
     value = arithmetic<'+'>(line, old, delta);
     write(line, ref, value, {ref});
-    return postfix ? old : observe(value, {ref});
+    if (!postfix) record();
+    return postfix ? old : value;
 }
 
 bool Runtime::check(unsigned line, const std::string &condition, Step &step, bool result) {
@@ -140,9 +147,54 @@ bool Runtime::check(unsigned line, const std::string &condition, Step &step, boo
     return result;
 }
 
-void Runtime::declare(unsigned line, const Ref &ref) {
+void Runtime::declare(unsigned line, const Ref &ref, std::initializer_list<Ref> reads) {
     lastWrite.erase(ref.key());
-    emit(line, ref.frame, ref.label(), std::string{}, {}, 0, "declare", &ref);
+    auto step = emit(line, ref.frame, ref.label(), std::string{}, dependencies(reads), 0, "declare", &ref);
+    if (ref.vector) lastWrite[ref.key()] = step;
+}
+
+// The unindexed key owns the size history. A fixed matrix row gets its
+// width from the matrix declaration, even when forwarded through helpers.
+static Ref sizeRef(Ref ref) {
+    ref.name = ref.label() + ".size()";
+    ref.index.reset();
+    return ref;
+}
+
+std::size_t Runtime::length(const std::vector<int> &items, Ref ref, unsigned line, Ref &saved) {
+    saved = sizeRef(ref);
+    saved.sourceStep = dependency(saved).from;
+    emit(line, ref.frame, saved.label(), static_cast<std::int64_t>(items.size()),
+         dependencies({saved}), 0, "read", &saved);
+    return items.size();
+}
+
+int Runtime::lastIndex(const std::vector<int> &items, Ref ref, unsigned line, Ref &saved) {
+    if (items.empty()) stop(line, ref, "empty_vector");
+    saved = sizeRef(ref);
+    saved.sourceStep = dependency(saved).from;
+    return static_cast<int>(items.size() - 1);
+}
+
+void Runtime::push(std::vector<int> &items, Ref ref, unsigned line, int value,
+                   std::initializer_list<Ref> reads) {
+    // The argument is already copied, so reallocation cannot invalidate it.
+    auto cell = ref.element(static_cast<int>(items.size()));
+    auto sources = dependencies(reads);
+    sources.push_back(dependency(sizeRef(ref)));
+    items.push_back(value);
+    cell.newSize = items.size();
+    auto step = emit(line, cell.frame, cell.label(), value, sources, 0, "write", &cell);
+    lastWrite[cell.key()] = lastWrite[ref.key()] = step;
+}
+
+void Runtime::pop(std::vector<int> &items, Ref ref, unsigned line) {
+    if (items.empty()) stop(line, ref, "empty_vector");
+    items.pop_back();
+    lastWrite.erase(ref.element(static_cast<int>(items.size())).key());
+    auto size = sizeRef(ref);
+    size.newSize = items.size();
+    write(line, size, static_cast<std::int64_t>(items.size()), {size});
 }
 
 void Runtime::resetSequence(const Ref &ref) {
@@ -217,6 +269,10 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         if (std::string_view(type) == "warning" && (identity->rowOnly || identity->column))
             event["axis"] = identity->rowOnly ? "row" : "column";
         if (identity->column) event["column"] = *identity->column;
+        if (identity->newSize) {
+            event["newSize"] = *identity->newSize;
+            event["operation"] = identity->index ? "push_back" : "pop_back";
+        }
         if (identity->size) {
             event[identity->columns ? "rows" : "size"] = *identity->size;
             if (identity->columns) event["columns"] = *identity->columns;

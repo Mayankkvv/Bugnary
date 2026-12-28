@@ -21,7 +21,10 @@ export default function VariablePanel({ events, index, inspect }) {
           <code>{variable.name}</code>
           <small title="Frame : declaration">Line {variable.line} · {variable.key}</small>
           {matrix ? <small>{variable.kind} · {variable.rows} × {variable.columns}</small>
-            : sequence ? <small>{variable.kind} [{variable.size}]</small> : <Value variable={variable} inspect={inspect} />}
+            : sequence ? <small data-access={variable.sizeWritten
+              ? (variable.sizeRead ? 'Read and written' : 'Written')
+              : variable.sizeRead ? 'Read' : undefined}>{variable.kind} [{variable.size}]</small>
+              : <Value variable={variable} inspect={inspect} />}
         </div>
         {sequence && <ArrayView key={index} variable={variable} inspect={inspect} />}
         {matrix && <Array2DView variable={variable} inspect={inspect} />}

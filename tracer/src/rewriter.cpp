@@ -40,6 +40,9 @@ class Instrumenter {
     unsigned snapshots = 0;
     unsigned checks = 0;
     std::set<const VarDecl *> matrices;
+    std::set<const VarDecl *> rowAliases;
+    std::vector<std::pair<const VarDecl *, const VarDecl *>> forwarded;
+    std::map<const VarDecl *, SourceLocation> resized;
 
     unsigned line(SourceLocation loc) const { return sm.getExpansionLineNumber(loc); }
 
@@ -95,11 +98,59 @@ class Instrumenter {
                arguments(inputs) + "); }())";
     }
 
+    static bool isBack(const Expr *e) {
+        auto *call = dyn_cast<CXXMemberCallExpr>(e);
+        return call && call->getMethodDecl()->getNameAsString() == "back";
+    }
+
+    const VarDecl *vectorObject(const CXXMemberCallExpr *call) {
+        auto *base = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
+        if (!isa<DeclRefExpr>(base) || !vectorInt(base->getType()))
+            reject(call->getExprLoc(), "method " + call->getMethodDecl()->getNameAsString() + "()");
+        auto *v = variable(base);
+        if (!sequences.count(v) || pendingSequences.count(v))
+            reject(call->getExprLoc(), "vector before initialization");
+        return v;
+    }
+
+    std::string vectorMethod(const CXXMemberCallExpr *call, Reads &reads) {
+        auto loc = call->getExprLoc();
+        auto name = call->getMethodDecl()->getNameAsString();
+        if (name == "back") return access(call, reads, false, false);
+        auto *v = vectorObject(call);
+        auto args = v->getNameAsString() + ", " + ref(v) + ", " + std::to_string(line(loc));
+        if (name == "size" || name == "empty") {
+            auto saved = "bugnaryRead" + std::to_string(++snapshots);
+            reads.push_back(saved);
+            auto length = "bugnaryLog.length(" + args + ", " + saved + ")";
+            return name == "empty" ? "(" + length + " == 0)" : length;
+        }
+        if (name == "push_back" || name == "pop_back") {
+            resized.emplace(v, loc);
+            if (name == "pop_back") return "bugnaryLog.pop(" + args + ")";
+            Reads inputs;
+            std::string arg;
+            auto *op = dyn_cast<UnaryOperator>(unwrap(call->getArg(0)));
+            if (op && op->isIncrementDecrementOp()) {
+                auto *counter = variable(op->getSubExpr());
+                auto saved = "bugnaryRead" + std::to_string(++snapshots);
+                inputs.push_back(saved);
+                arg = "bugnaryLog.change(" + std::to_string(line(op->getExprLoc())) + ", " +
+                      ref(counter) + ", " + counter->getNameAsString() +
+                      (op->isIncrementOp() ? ", 1" : ", -1") +
+                      (op->isPostfix() ? ", true" : ", false") + ", &" + saved + ")";
+            } else arg = expression(call->getArg(0), inputs);
+            // Capture dependencies after evaluation, before vector reallocation.
+            return "([&]{ int bugnaryItem = (" + arg + "); bugnaryLog.push(" +
+                   args + ", bugnaryItem, " + arguments(inputs) + "); }())";
+        }
+        reject(loc, "method " + name + "()");
+    }
+
     std::string invoke(const CallExpr *call, Reads &reads) {
         auto loc = call->getExprLoc();
         auto *fn = call->getDirectCallee();
-        if (fn && isa<CXXMemberCallExpr>(call))
-            reject(loc, "method " + fn->getNameAsString() + "()");
+        if (auto *member = dyn_cast<CXXMemberCallExpr>(call)) return vectorMethod(member, reads);
         if (!fn || fn->isMain() || !fn->hasBody() || !fn->getIdentifier() ||
             !sm.isWrittenInMainFile(fn->getLocation()) || fn->getNumParams() != call->getNumArgs())
             reject(loc, fn ? "function " + fn->getQualifiedNameAsString() + "()" : "indirect call");
@@ -116,6 +167,10 @@ class Instrumenter {
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
             if (fn->getParamDecl(i)->getType()->isReferenceType()) {
                 code += ", " + bindVector(call->getArg(i), object, i);
+                auto *arg = call->getArg(i)->IgnoreParenImpCasts();
+                auto *param = fn->getDefinition()->getParamDecl(i);
+                if (subscript(arg)) rowAliases.insert(param);
+                else forwarded.emplace_back(variable(arg), param);
                 continue;
             }
             Reads inputs;
@@ -267,19 +322,23 @@ class Instrumenter {
     }
 
     std::string indexCode(const Expr *idx, Reads &reads) {
-        if (!ctx.hasSameUnqualifiedType(idx->getType(), ctx.IntTy) ||
+        if ((!ctx.hasSameUnqualifiedType(idx->getType(), ctx.IntTy) &&
+             !ctx.hasSameUnqualifiedType(idx->getType(), ctx.getSizeType())) ||
             idx->getBeginLoc().isMacroID() || idx->getEndLoc().isMacroID())
             reject(idx->getExprLoc(), "non-int or macro index");
-        return expression(idx, reads);
+        auto code = expression(idx, reads);
+        return ctx.hasSameUnqualifiedType(idx->getType(), ctx.getSizeType())
+            ? "bugnaryLog.narrowIndex(" + code + ")" : code;
     }
 
     // Keep the RHS before the LHS. Finish checking the row before evaluating
     // the column, even with overloaded vector subscripts.
     std::string access(const Expr *e, Reads &reads, bool store, bool update,
                        bool condition = false, std::string *inputSlot = nullptr) {
-        auto *base = part(e, 0);
-        const bool matrix = subscript(base);
-        auto *v = variable(matrix ? part(base, 0) : base);
+        auto *back = isBack(e) ? cast<CXXMemberCallExpr>(e) : nullptr;
+        auto *base = back ? nullptr : part(e, 0);
+        const bool matrix = !back && subscript(base);
+        auto *v = back ? vectorObject(back) : variable(matrix ? part(base, 0) : base);
         if (!sequences.count(v) || matrix != bool(matrices.count(v))) reject(e->getExprLoc(), "subscript rank");
         if (pendingSequences.count(v)) reject(e->getExprLoc(), "same-declaration array access");
         const std::string method = update ? "update" : store ? "slot" : "read";
@@ -299,7 +358,13 @@ class Instrumenter {
                    column + " = (" + colCode + "); return bugnaryLog." + method +
                    "(bugnaryRow, " + column + ", " + ref(v, saved, column) + tail + "; }())";
         } else {
-            auto index = indexCode(part(e, 1), reads);
+            std::string index;
+            if (back) {
+                auto size = "bugnaryRead" + std::to_string(++snapshots);
+                reads.push_back(size);
+                index = "bugnaryLog.lastIndex(" + v->getNameAsString() + ", " + ref(v) +
+                        ", " + std::to_string(line(e->getExprLoc())) + ", " + size + ")";
+            } else index = indexCode(part(e, 1), reads);
             code = "bugnaryLog." + method + "(" + v->getNameAsString() +
                    ", (" + saved + " = (" + index + ")), " + ref(v) + tail;
         }
@@ -470,7 +535,7 @@ class Instrumenter {
             if (input) {
                 // Publish each input before the next index can read it.
                 std::string slot, record;
-                if (subscript(arg)) {
+                if (subscript(arg) || isBack(arg)) {
                     Reads reads;
                     record = access(arg, reads, true, false, false, &slot);
                 } else {
@@ -535,7 +600,7 @@ class Instrumenter {
         if (subscript(e)) return access(e, reads, false, false, true);
         if (isa<DeclRefExpr, CallExpr>(e)) {
             auto code = expression(e, reads);
-            return "([&]{ int bugnaryValue = " + code +
+            return "([&]{ auto bugnaryValue = " + code +
                    "; return bugnaryLog.observe(bugnaryValue, " + arguments(reads) + "); }())";
         }
         reject(loc, "condition " + std::string(e->getStmtClassName()));
@@ -732,7 +797,7 @@ class Instrumenter {
             pendingSequences.clear();
         } else if (auto *op = dyn_cast<BinaryOperator>(stmt)) {
             auto *lhs = op->getLHS()->IgnoreParenImpCasts();
-            if (subscript(lhs) && op->isAssignmentOp()) {
+            if ((subscript(lhs) || isBack(lhs)) && op->isAssignmentOp()) {
                 Reads reads;
                 collect(op->getRHS(), reads);
                 append(stmt, access(lhs, reads, true, op->isCompoundAssignmentOp()));
@@ -880,6 +945,16 @@ public:
             after(body->getLBracLoc(), setup);
         }
         if (!found) reject(sm.getLocForStartOfFile(file), "missing main");
+        // A row can pass through several helpers or recursive calls. Growing
+        // or shrinking it would make the fixed-width matrix view incorrect.
+        bool changed;
+        do {
+            changed = false;
+            for (auto [from, to] : forwarded)
+                if (rowAliases.count(from) && rowAliases.insert(to).second) changed = true;
+        } while (changed);
+        for (auto [v, loc] : resized)
+            if (rowAliases.count(v)) reject(loc, "matrix row resize");
         for (const auto &[token, text] : insertions)
             if (editor.InsertTextAfterToken(token, text)) reject(token, "statement boundary");
         std::string result = "#include \"trace_runtime.hpp\"\n";

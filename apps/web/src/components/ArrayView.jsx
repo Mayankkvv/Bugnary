@@ -22,7 +22,7 @@ const pageSize = 12;
 export default function ArrayView({ variable, inspect }) {
   const { size, name, reads, writes } = variable;
   const accessed = [...new Set([...writes, ...reads])].filter(i => i >= 0 && i < size);
-  const focus = accessed[0] ?? 0;
+  const focus = accessed[0] ?? (variable.sizeWritten && size ? size - 1 : 0);
   const [page, setPage] = useState(() => Math.floor(focus / pageSize));
   const first = page * pageSize;
   const end = Math.min(first + pageSize, size);
