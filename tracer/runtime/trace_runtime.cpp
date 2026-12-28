@@ -124,23 +124,6 @@ Step Runtime::branch(unsigned line, unsigned frame, const std::string &condition
     return emit(line, frame, condition, value, dependencies(reads), controlledBy, "branch");
 }
 
-int Runtime::change(unsigned line, Ref ref, int &value, int delta, bool postfix, Ref *capture) {
-    // Snapshot the dependency when the operand is consumed. A later write
-    // in the same condition must not change the meaning of a postfix read.
-    int old = checked(value, ref, line);
-    auto record = [&] {
-        if (capture) {
-            *capture = ref;
-            capture->sourceStep = dependency(ref).from;
-        } else appendReads(operands, {ref});
-    };
-    if (postfix) record();
-    value = arithmetic<'+'>(line, old, delta);
-    write(line, ref, value, {ref});
-    if (!postfix) record();
-    return postfix ? old : value;
-}
-
 bool Runtime::check(unsigned line, const std::string &condition, Step &step, bool result) {
     step = emit(line, current, condition, result, operands, active, "branch");
     operands.clear();
@@ -151,50 +134,6 @@ void Runtime::declare(unsigned line, const Ref &ref, std::initializer_list<Ref> 
     lastWrite.erase(ref.key());
     auto step = emit(line, ref.frame, ref.label(), std::string{}, dependencies(reads), 0, "declare", &ref);
     if (ref.vector) lastWrite[ref.key()] = step;
-}
-
-// The unindexed key owns the size history. A fixed matrix row gets its
-// width from the matrix declaration, even when forwarded through helpers.
-static Ref sizeRef(Ref ref) {
-    ref.name = ref.label() + ".size()";
-    ref.index.reset();
-    return ref;
-}
-
-std::size_t Runtime::length(const std::vector<int> &items, Ref ref, unsigned line, Ref &saved) {
-    saved = sizeRef(ref);
-    saved.sourceStep = dependency(saved).from;
-    emit(line, ref.frame, saved.label(), static_cast<std::int64_t>(items.size()),
-         dependencies({saved}), 0, "read", &saved);
-    return items.size();
-}
-
-int Runtime::lastIndex(const std::vector<int> &items, Ref ref, unsigned line, Ref &saved) {
-    if (items.empty()) stop(line, ref, "empty_vector");
-    saved = sizeRef(ref);
-    saved.sourceStep = dependency(saved).from;
-    return static_cast<int>(items.size() - 1);
-}
-
-void Runtime::push(std::vector<int> &items, Ref ref, unsigned line, int value,
-                   std::initializer_list<Ref> reads) {
-    // The argument is already copied, so reallocation cannot invalidate it.
-    auto cell = ref.element(static_cast<int>(items.size()));
-    auto sources = dependencies(reads);
-    sources.push_back(dependency(sizeRef(ref)));
-    items.push_back(value);
-    cell.newSize = items.size();
-    auto step = emit(line, cell.frame, cell.label(), value, sources, 0, "write", &cell);
-    lastWrite[cell.key()] = lastWrite[ref.key()] = step;
-}
-
-void Runtime::pop(std::vector<int> &items, Ref ref, unsigned line) {
-    if (items.empty()) stop(line, ref, "empty_vector");
-    items.pop_back();
-    lastWrite.erase(ref.element(static_cast<int>(items.size())).key());
-    auto size = sizeRef(ref);
-    size.newSize = items.size();
-    write(line, size, static_cast<std::int64_t>(items.size()), {size});
 }
 
 void Runtime::resetSequence(const Ref &ref) {
@@ -209,6 +148,15 @@ void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
     emit(line, ref.frame, ref.label(), std::string(warning), {}, 0, "warning", &ref);
     file.flush();
     std::exit(3);
+}
+
+// Preserve the C++ type at the JSON boundary, including call arguments.
+static json::Value jsonValue(const Value &value) {
+    return std::visit([](const auto &v) -> json::Value {
+        if constexpr (std::is_same_v<std::decay_t<decltype(v)>, long long>)
+            return std::to_string(v);
+        else return json::Value(v);
+    }, value);
 }
 
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
@@ -242,7 +190,7 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
     json::Object event{
         {"step", step}, {"type", type},
         {"line", line}, {"frame", frame}, {"target", target},
-        {"value", std::visit([](const auto &v) { return json::Value(v); }, value)},
+        {"value", jsonValue(value)},
         {"reads", std::move(dependencies)},
         {"controlledBy", controlledBy ? json::Value(controlledBy) : json::Value(nullptr)}
     };
@@ -251,7 +199,7 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         json::Array arguments;
         for (const auto &arg : args) {
             json::Object item{{"name", arg.name},
-                {"value", std::visit([](const auto &v) { return json::Value(v); }, arg.value)}};
+                {"value", jsonValue(arg.value)}};
             if (arg.declaration) item["declaration"] = arg.declaration;
             arguments.emplace_back(std::move(item));
         }

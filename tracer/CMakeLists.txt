@@ -67,7 +67,8 @@ foreach(mode identity exact overflow)
 endforeach()
 
 foreach(sample basic factorial fibonacci functions base_case references depth vector_alias matrix_alias memo_base
-               vector_methods vector_pop empty_back empty_pop_back)
+               vector_methods vector_pop empty_back empty_pop_back
+               wide range once range_copy stride wide_seed wrong_swap wrong_choice)
     add_test(NAME calls-${sample} COMMAND ${CMAKE_COMMAND}
         -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
         -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}

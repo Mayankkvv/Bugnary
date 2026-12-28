@@ -14,6 +14,18 @@ const stack = () => within(screen.getByRole('region', { name: 'Call stack' }));
 const tree = () => within(screen.getByRole('region', { name: 'Recursion tree' }));
 const current = view => view().getByRole('button', { current: 'step' });
 
+test('wide integers stay exact in the stack, visible tree labels and timeline', () => {
+  const value = '9007199254740993';
+  const result = '-9223372036854775808';
+  const events = [call(1, 2, 1, value), event(2, 'return', 2, { value: result })];
+  render(<><CallViews events={events} index={1} select={vi.fn()} />
+    <Timeline events={events} index={1} select={vi.fn()} /></>);
+  expect(current(stack).textContent).toContain(value);
+  expect(tree().getByText('fib(' + value + ')', { selector: 'text' })).toBeTruthy();
+  expect(tree().getByText('Return ' + result, { selector: 'text' })).toBeTruthy();
+  expect(screen.getByText(result, { selector: 'dd' })).toBeTruthy();
+});
+
 test('stack uses live parameter values, tree keeps original arguments and rewind removes later calls', () => {
   const events = [
     event(1, 'write', 1), call(2, 2, 1, 3),

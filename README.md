@@ -395,13 +395,13 @@ rewriter can instrument.
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
 | Program | One C++17 file with parameterless `main`, nested blocks, basic `cin` and `cout` | The LeetCode `Solution` wrapper, global and static storage, general preprocessor directives, arbitrary headers and library calls |
-| Integers | Local `int` and `const int`, checked arithmetic, comparisons, scalar `+=` and `-=`, two-argument integer `std::max` | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments, nested assignments, `std::min` and `std::sort` |
+| Integers | Local `int` and `long long`, including const values, checked arithmetic, comparisons, scalar `+=` and `-=`, binary `min` and `max`, `abs` and `swap` | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments, nested assignments and `std::sort` |
 | Characters and strings | Character literals and literal text in output | `char` variables, parameters and results, character buffers, `std::string` storage, input, indexing, mutation, concatenation and methods |
 | Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and Boolean references |
 | Arrays | Fixed-size 1D and 2D `int` arrays, indexed reads, writes and compound updates | Other element types, variable-length arrays, higher dimensions, array parameters, incrementing a cell or an index inside a subscript |
-| Vectors | `vector<int>` with `size`, `empty`, `back`, `push_back` and `pop_back`. Rectangular `vector<vector<int>>`, runtime sizes, initializer lists, indexed operations, mutable and const references including rows | Matrix row insertion or resizing, other element types, ragged rows, higher dimensions, copying and whole-vector assignment, temporary vector arguments, iterators and methods including `at`, `resize`, `clear`, `begin` and `end` |
-| Control | `if/else`, `while`, conventional `for` with a condition and optional scalar increment or decrement, `break`, `continue`, short-circuit checks | Range-based `for`, `do-while`, missing loop conditions, general loop updates such as `i += 2`, condition declarations and assignments, `if` initializers, `switch` and `?:` |
-| Functions | Direct calls, recursion up to 64 active user calls, named `int` and `bool` values, vector references, `int`, `bool` and `void` returns | Other parameter and result types, scalar references, vectors by value, indirect calls, lambdas, member functions, default arguments and variadic functions |
+| Vectors | `vector<int>` and `vector<long long>` with `size`, `empty`, `back`, `push_back` and `pop_back`. Rectangular 2D vectors of either integer type, runtime sizes, initializer lists, indexed operations, mutable and const references including rows | Matrix row insertion or resizing, other element types, ragged rows, higher dimensions, copying and whole-vector assignment, temporary vector arguments, iterators and methods including `at`, `resize`, `clear`, `begin` and `end` |
+| Control | `if/else`, `while`, range loops on named vectors, `for` with a condition and optional `++`, `--`, `+=` or `-=`, `break`, `continue`, short-circuit checks and scalar `?:` | `do-while`, missing loop conditions, condition declarations and assignments, `if` initializers and `switch` |
+| Functions | Direct calls, recursion up to 64 active user calls, named `int`, `long long` and `bool` values, vector references, scalar and `void` returns | Other parameter and result types, scalar references, vectors by value, indirect calls, lambdas, member functions, default arguments and variadic functions |
 
 Version 1 explicitly excludes user pointers, classes other than `Solution`,
 user templates, threads, file and network access, and map/set visualization.
@@ -424,7 +424,7 @@ answer back to the base return at step 17. Run `npm.cmd run test:e2e` to
 refresh the local screenshots in `build/phase4/`.
 
 CTest compares original and instrumented stdout and exit status on the
-defined inputs for 23 programs in `tests/samples` and 10 in `tests/bugs`.
+defined inputs for 26 programs in `tests/samples` and 15 in `tests/bugs`.
 This includes the nested calls in `basic.cpp` and safe mode 0 of
 `matrix_bounds.cpp`. For unsafe inputs the tests check warnings and safe
 stops without executing the invalid original. The hand-instrumented
@@ -434,7 +434,7 @@ fixtures are outside the output comparison.
 Warnings stop the checked program with status 3 and leave a partial trace.
 The warning's `line` refers to the original file. Its `value` is
 `out_of_bounds`, `uninitialized_read`, `signed_overflow`, `invalid_shift`,
-`division_by_zero`, `empty_vector`, `recursion_depth` or `missing_return`.
+`division_by_zero`, `empty_vector`, `range_invalidated`, `recursion_depth` or `missing_return`.
 The arithmetic checks cover supported integer operations, including remainder
 by zero and the signed minimum divided by -1. They do not validate arbitrary C++.
 
@@ -522,24 +522,51 @@ The sample prints `9`. The command displays the directory containing
 locally in the same job folder. Omit `-Stdin` for programs without input.
 
 The rewriter accepts a single parameterless `main`, free functions, nested blocks,
-local `int` and `bool` declarations, simple assignments and checked integer
+local `int`, `long long` and `bool` declarations, simple assignments and checked integer
 arithmetic. It supports basic `std::cin` and `std::cout` chains. Use valid
 integer input. Failed extraction stops the run to avoid logging an unset
 value. Uninitialized declarations and empty vectors emit a `declare` event
-with a null value. This does not create a last-write link. A write or read
+with a null value. A vector declaration can supply its initial size. A write or read
 identifies its storage by frame, declaration ID and optional element index.
 Sequence kind and size are stored on the first element write or the
 `declare` event. Each event refers to the original source line.
 
-Use plain includes for `<iostream>`, `<vector>`, `<algorithm>` or `<bits/stdc++.h>`.
+Use plain includes for `<iostream>`, `<vector>`, `<algorithm>`, `<utility>`,
+`<cstdlib>`, `<cmath>`, `<climits>` or `<bits/stdc++.h>`.
 Preprocessing is restricted. Local names beginning with `bugnary` are reserved.
 Use defined arithmetic for output comparisons. A checked arithmetic error
 stops execution before the invalid operation.
 
+### Wide integers, standard functions and conditional values
+
+The JSON trace stores every `long long` as a decimal string, including
+small values, vector cells, arguments and return values. Ordinary `int`
+values stay numeric. This preserves all digits through MongoDB, JSON
+parsing and browser replay. C++ still performs the arithmetic. For
+example, `long long p = 1LL * a * b` promotes before multiplication.
+Assigning an overflowing `int` product to a wider variable cannot fix it.
+
+Use binary `std::min` and `std::max`, integer `std::abs` and
+`std::swap` on writable integers or indexed cells. The tracer saves
+both original swap sources before publishing either write. Checked
+arithmetic includes the signed minimum divided by -1 and the absolute
+value of the signed minimum.
+
+For `test ? a : b` the tracer records a `branch` and evaluates one arm.
+A `choice` event contains the selected value and its reads. Its
+`controlledBy` points to the test. The enclosing write or return reads
+that choice, so the slice skips the unused arm.
+
+Submit `tests/bugs/wrong_choice.cpp` with no input and expected output
+`9007199254740993`. Select **Last**, then **answer**. The program prints
+`7` because line 8 uses the smaller penalty. The slice contains steps
+1, 2, 4, 5 and 6. Step 3 initializes the unused value and is absent.
+Run `node --test tests/check_step27.mjs` after rebuilding the sandbox.
+
 ## Trace free functions and recursion
 
-Use named `int` or `bool` parameters by value or pass supported vectors by reference. Functions may return
-`int`, `bool` or `void`. The rewriter keeps each argument in its original
+Use named `int`, `long long` or `bool` parameters by value or pass supported vectors by reference. Functions may return
+`int`, `long long`, `bool` or `void`. The rewriter keeps each argument in its original
 call position. C++17 leaves the order between arguments unspecified.
 Use the same Clang toolchain to compare the original and traced runs.
 Array and scalar references, pointer parameters, default arguments and
@@ -575,7 +602,7 @@ The fix in a correct factorial would be to return 1 there.
 ### Vector references and aliases
 
 Functions can take `vector<int>&`, `const vector<int>&`,
-`vector<vector<int>>&` and `const vector<vector<int>>&`. Pass a named
+`vector<vector<int>>&` and `const vector<vector<int>>&`, or the same forms with `long long`. Pass a named
 vector, an existing vector reference or a row such as `board[i]`. The
 tracer tracks changes to the original vector across calls. Temporary
 vectors and other reference parameter types are outside this subset.
@@ -627,7 +654,7 @@ so you can inspect the partial trace.
 
 ### Growing and shrinking a vector
 
-On a named `vector<int>` or reference, use `size()`, `empty()` and `back()`.
+On a named `vector<int>`, `vector<long long>` or reference, use `size()`, `empty()` and `back()`.
 Mutable vectors also support writing to `back()`, `push_back(value)` and
 `pop_back()`. The tracer evaluates the argument once, including calls,
 `v.push_back(i++)` and `v.push_back(v[0])`. An empty `back()` or `pop_back()`
@@ -666,7 +693,7 @@ Use fixed C++17 bounds for local arrays, for example `int dp[4][6] = {};`.
 For input-dependent sizes use
 `vector<vector<int>> dp(n + 1, vector<int>(capacity + 1, 0));`.
 Rectangular initializer lists also work. Resizing rows, assigning entire
-rows, non-int indices and increments inside subscripts are unsupported.
+rows, non-integer indices and increments inside subscripts are unsupported.
 
 A matrix declaration records `kind`, `rows` and `columns`. Each initialized
 cell gets a write in row-major order. A bare array declaration reads no
@@ -705,9 +732,17 @@ Body events link to the innermost check through `controlledBy`. An `else`
 links to the false check. A loop update links to that iteration's true check.
 
 Braced and unbraced bodies, nested blocks, `break` and `continue` are supported.
-Use an explicit condition and a scalar `++` or `--` update in a `for` header,
+Use an explicit condition and a scalar `++`, `--`, `+=` or `-=` update in a conventional `for` header,
 or omit the update. Prefix and postfix changes also work as statements and
 in conditions. Condition declarations and assignments are rejected.
+
+Range loops support a named integer vector, including one passed by
+reference. In `for (int x : v)` each iteration creates a local copy that
+expires on exit. In `for (int& x : v)` writes update the original cell.
+`const int&` reads that cell directly. Matching `long long` and `auto`
+forms also work. A push or pop on the active range stops with a
+`range_invalidated` warning. See `tests/samples/range.cpp` and
+`tests/bugs/range_copy.cpp` for the distinction between copies and aliases.
 
 The second sample deliberately uses `i <= 1` with a one-element array.
 Expect output `7` and status 3. The last warning points to the second true

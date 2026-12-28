@@ -33,9 +33,16 @@ class Instrumenter {
     unsigned calls = 0;
     unsigned logical = 0;
     uint64_t stackBytes = 0;
-    bool scalarType(QualType type) const {
-        return ctx.hasSameUnqualifiedType(type, ctx.IntTy) || type->isBooleanType();
+    bool integer(QualType type) const {
+        return ctx.hasSameUnqualifiedType(type, ctx.IntTy) ||
+               ctx.hasSameUnqualifiedType(type, ctx.LongLongTy);
     }
+    bool scalarType(QualType type) const { return integer(type) || type->isBooleanType(); }
+    std::string scalarName(QualType type) const {
+        if (type->isBooleanType()) return "bool";
+        return ctx.hasSameUnqualifiedType(type, ctx.LongLongTy) ? "long long" : "int";
+    }
+    std::map<const VarDecl *, std::string> rangeRefs;
     unsigned indices = 0;
     unsigned snapshots = 0;
     unsigned checks = 0;
@@ -141,7 +148,8 @@ class Instrumenter {
                       (op->isPostfix() ? ", true" : ", false") + ", &" + saved + ")";
             } else arg = expression(call->getArg(0), inputs);
             // Capture dependencies after evaluation, before vector reallocation.
-            return "([&]{ int bugnaryItem = (" + arg + "); bugnaryLog.push(" +
+            auto element = scalarName(call->getMethodDecl()->getParamDecl(0)->getType().getNonReferenceType());
+            return "([&]{ " + element + " bugnaryItem = (" + arg + "); bugnaryLog.push(" +
                    args + ", bugnaryItem, " + arguments(inputs) + "); }())";
         }
         reject(loc, "method " + name + "()");
@@ -202,12 +210,69 @@ class Instrumenter {
         } else {
             if (!value) reject(loc, "missing return value");
             auto arg = expression(value, reads);
-            std::string type = function->getReturnType()->isBooleanType() ? "bool" : "int";
+            std::string type = scalarName(function->getReturnType());
             code = "return ([&]{ " + type + " bugnaryValue = (" + arg +
                    "); return bugnaryFrame.finish(" + number + ", bugnaryValue, " +
                    arguments(reads) + "); }())";
         }
         if (editor.ReplaceText(ret->getSourceRange(), code)) reject(loc, "return");
+    }
+
+    std::string choice(const ConditionalOperator *op, Reads &reads) {
+        if (!scalarType(op->getType())) reject(op->getQuestionLoc(), "conditional result type");
+        auto type = scalarName(op->getType());
+        auto number = std::to_string(line(op->getQuestionLoc()));
+        auto result = "bugnaryRead" + std::to_string(++snapshots);
+        reads.push_back(result);
+        Reads test;
+        auto condition = expression(op->getCond(), test);
+        auto label = source(op->getCond());
+        std::replace(label.begin(), label.end(), '\n', ' ');
+        std::replace(label.begin(), label.end(), '\r', ' ');
+        std::ostringstream code;
+        code << "([&]{ bool bugnaryTest = (" << condition << "); "
+             << "::trace::Runtime::Scope bugnaryChoice(bugnaryLog, bugnaryLog.branch("
+             << number << ", bugnaryLog.frame(), " << std::quoted(label)
+             << ", bugnaryTest, " << arguments(test) << ")); if (bugnaryTest) ";
+        // Keep both evaluation and dependency capture inside the chosen arm.
+        for (auto *arm : {op->getTrueExpr(), op->getFalseExpr()}) {
+            Reads inputs;
+            auto value = expression(arm, inputs);
+            code << "{ " << type << " bugnarySelected = (" << value
+                 << "); return bugnaryLog.choice(" << number << ", bugnarySelected, "
+                 << arguments(inputs) << ", " << result << "); } ";
+        }
+        return code.str() + "}())";
+    }
+
+    std::string swapCode(const CallExpr *call) {
+        auto loc = call->getExprLoc();
+        std::string pins;
+        auto place = [&](const Expr *arg, std::string suffix) {
+            auto *e = arg->IgnoreParenImpCasts();
+            if (!integer(e->getType())) reject(loc, "swap operand");
+            std::string slot, identity;
+            Reads inputs;
+            if (subscript(e) || isBack(e)) {
+                auto *base = e;
+                while (subscript(base)) base = part(base, 0);
+                auto *v = isBack(e) ? vectorObject(cast<CXXMemberCallExpr>(e)) : variable(base);
+                pins += "::trace::Runtime::Pin bugnaryPin" + suffix + "(bugnaryLog, &" +
+                        v->getNameAsString() + "); ";
+                access(e, inputs, true, false, false, &slot, &identity);
+            } else {
+                auto *v = variable(e);
+                slot = v->getNameAsString();
+                identity = ref(v);
+            }
+            return "([&]{ auto &bugnaryItem = " + slot +
+                   "; return bugnaryLog.place(bugnaryItem, " + identity + ", " +
+                   arguments(inputs) + "); }())";
+        };
+        auto left = place(call->getArg(0), "A");
+        auto right = place(call->getArg(1), "B");
+        return "([&]{ " + pins + "bugnaryLog.exchange(" + std::to_string(line(loc)) +
+               ", " + left + ", " + right + "); }())";
     }
 
     // Generate the entire expression once. Replacing nested operators separately
@@ -217,21 +282,40 @@ class Instrumenter {
         if (auto *clean = dyn_cast<ExprWithCleanups>(e)) return expression(clean->getSubExpr(), reads);
         if (auto *tmp = dyn_cast<MaterializeTemporaryExpr>(e)) return expression(tmp->getSubExpr(), reads);
         auto loc = e->getExprLoc();
-        if (loc.isMacroID()) reject(loc, "macro");
+        if (loc.isMacroID()) {
+            auto start = sm.getExpansionLoc(loc);
+            auto token = CharSourceRange::getTokenRange(start, start);
+            auto name = Lexer::getSourceText(token, sm, ctx.getLangOpts());
+            if (name == "LLONG_MIN" || name == "LLONG_MAX" ||
+                name == "INT_MIN" || name == "INT_MAX") return name.str();
+            reject(loc, "macro");
+        }
         if (subscript(e)) return access(e, reads, false, false);
         if (auto *call = dyn_cast<CallExpr>(e)) {
             auto *fn = call->getDirectCallee();
-            if (fn && fn->isInStdNamespace() && fn->getNameAsString() == "max" &&
-                call->getNumArgs() == 2 && ctx.hasSameUnqualifiedType(e->getType(), ctx.IntTy)) {
+            auto name = fn ? fn->getNameAsString() : "";
+            if (fn && fn->isInStdNamespace() && (name == "min" || name == "max") &&
+                call->getNumArgs() == 2 && integer(e->getType())) {
                 auto left = expression(call->getArg(0), reads);
                 auto right = expression(call->getArg(1), reads);
-                return "::std::max<int>(" + left + ", " + right + ")";
+                return "::std::" + name + "<" + scalarName(e->getType()) + ">(" + left + ", " + right + ")";
+            }
+            if (fn && name == "abs" && (fn->isInStdNamespace() || sm.isInSystemHeader(fn->getLocation())) &&
+                call->getNumArgs() == 1 && integer(e->getType())) {
+                return "bugnaryLog.absolute<" + scalarName(e->getType()) + ">(" +
+                       std::to_string(line(loc)) + ", " + expression(call->getArg(0), reads) + ")";
             }
             return invoke(call, reads);
         }
         if (isa<IntegerLiteral, CharacterLiteral, CXXBoolLiteralExpr>(e)) return source(e);
         if (isa<DeclRefExpr>(e)) {
             auto *v = variable(e);
+            if (rangeRefs.count(v)) {
+                auto saved = "bugnaryRead" + std::to_string(++snapshots);
+                reads.push_back(saved);
+                return "bugnaryLog.recordRead(" + v->getNameAsString() + ", " +
+                       rangeRefs.at(v) + ", " + std::to_string(line(loc)) + ", " + saved + ")";
+            }
             reads.push_back(ref(v));
             return scalar(v, loc);
         }
@@ -267,7 +351,7 @@ class Instrumenter {
             auto right = expression(op->getRHS(), reads);
             return checkedOp(loc, op->getOpcodeStr().str(), left, right);
         }
-        if (isa<ConditionalOperator>(e)) reject(loc, "conditional operator ?:");
+        if (auto *op = dyn_cast<ConditionalOperator>(e)) return choice(op, reads);
         reject(loc, e->getStmtClassName());
     }
 
@@ -278,11 +362,13 @@ class Instrumenter {
             return;
         }
         auto code = expression(e, reads);
-        if (code != source(e) && editor.ReplaceText(e->getSourceRange(), code))
+        if (e->getExprLoc().isMacroID()) return; // An allowed limit constant stays in place.
+        if (code != source(e) && editor.ReplaceText(sm.getExpansionRange(e->getSourceRange()), code))
             reject(e->getExprLoc(), "expression rewrite");
     }
 
     std::string ref(const VarDecl *v, std::string index = "", std::string column = "") {
+        if (rangeRefs.count(v)) return rangeRefs.at(v);
         if (auto *p = dyn_cast<ParmVarDecl>(v); p && p->getType()->isReferenceType()) {
             auto owner = "bugnaryCaller.alias(" + std::to_string(p->getFunctionScopeIndex()) + ")";
             if (index.empty()) return owner;
@@ -322,19 +408,20 @@ class Instrumenter {
     }
 
     std::string indexCode(const Expr *idx, Reads &reads) {
-        if ((!ctx.hasSameUnqualifiedType(idx->getType(), ctx.IntTy) &&
+        if ((!integer(idx->getType()) &&
              !ctx.hasSameUnqualifiedType(idx->getType(), ctx.getSizeType())) ||
             idx->getBeginLoc().isMacroID() || idx->getEndLoc().isMacroID())
             reject(idx->getExprLoc(), "non-int or macro index");
         auto code = expression(idx, reads);
-        return ctx.hasSameUnqualifiedType(idx->getType(), ctx.getSizeType())
+        return !ctx.hasSameUnqualifiedType(idx->getType(), ctx.IntTy)
             ? "bugnaryLog.narrowIndex(" + code + ")" : code;
     }
 
     // Keep the RHS before the LHS. Finish checking the row before evaluating
     // the column, even with overloaded vector subscripts.
     std::string access(const Expr *e, Reads &reads, bool store, bool update,
-                       bool condition = false, std::string *inputSlot = nullptr) {
+                       bool condition = false, std::string *inputSlot = nullptr,
+                       std::string *location = nullptr) {
         auto *back = isBack(e) ? cast<CXXMemberCallExpr>(e) : nullptr;
         auto *base = back ? nullptr : part(e, 0);
         const bool matrix = !back && subscript(base);
@@ -368,13 +455,14 @@ class Instrumenter {
             code = "bugnaryLog." + method + "(" + v->getNameAsString() +
                    ", (" + saved + " = (" + index + ")), " + ref(v) + tail;
         }
+        if (location) *location = ref(v, saved, column);
         if (inputSlot) *inputSlot = code;
         else if (store && editor.ReplaceText(e->getSourceRange(), code))
             reject(e->getExprLoc(), "subscript rewrite");
         if (!snapshot.empty()) reads.push_back(snapshot);
         if (condition) {
             // Access first, then use the saved index. A skipped operand does neither.
-            return "([&]{ int bugnaryValue = " + code +
+            return "([&]{ auto bugnaryValue = " + code +
                    "; return bugnaryLog.observe(bugnaryValue, " + arguments(reads) + "); }())";
         }
         return store ? log(v, e->getExprLoc(), reads, saved, column) : code;
@@ -383,7 +471,7 @@ class Instrumenter {
     bool vectorInt(QualType type) {
         auto *record = dyn_cast_or_null<ClassTemplateSpecializationDecl>(type->getAsCXXRecordDecl());
         return record && record->isInStdNamespace() && record->getName() == "vector" &&
-               ctx.hasSameType(record->getTemplateArgs()[0].getAsType(), ctx.IntTy);
+               integer(record->getTemplateArgs()[0].getAsType());
     }
 
     bool vectorMatrix(QualType type) {
@@ -558,7 +646,7 @@ class Instrumenter {
 
 
     std::string source(const Expr *expr) {
-        auto range = CharSourceRange::getTokenRange(expr->getSourceRange());
+        auto range = sm.getExpansionRange(expr->getSourceRange());
         auto text = Lexer::getSourceText(range, sm, ctx.getLangOpts());
         if (text.empty()) reject(expr->getExprLoc(), "expression range");
         return text.str();
@@ -570,7 +658,10 @@ class Instrumenter {
         auto *e = expr->IgnoreParenImpCasts();
         if (auto *clean = dyn_cast<ExprWithCleanups>(e)) return predicate(clean->getSubExpr());
         auto loc = e->getExprLoc();
-        if (loc.isMacroID()) reject(loc, "macro condition");
+        if (loc.isMacroID()) {
+            Reads reads;
+            return expression(e, reads);
+        }
         if (auto *op = dyn_cast<BinaryOperator>(e)) {
             if (!op->isLogicalOp() && !op->isComparisonOp() &&
                 !op->isAdditiveOp() && !op->isMultiplicativeOp())
@@ -598,7 +689,7 @@ class Instrumenter {
         if (isa<IntegerLiteral, CharacterLiteral, CXXBoolLiteralExpr>(e)) return source(e);
         Reads reads;
         if (subscript(e)) return access(e, reads, false, false, true);
-        if (isa<DeclRefExpr, CallExpr>(e)) {
+        if (isa<DeclRefExpr, CallExpr, ConditionalOperator>(e)) {
             auto code = expression(e, reads);
             return "([&]{ auto bugnaryValue = " + code +
                    "; return bugnaryLog.observe(bugnaryValue, " + arguments(reads) + "); }())";
@@ -624,6 +715,7 @@ class Instrumenter {
         // A nested unbraced body ends at its last statement's terminator.
         if (auto *i = dyn_cast<IfStmt>(s)) return endToken(i->getElse() ? i->getElse() : i->getThen());
         if (auto *f = dyn_cast<ForStmt>(s)) return endToken(f->getBody());
+        if (auto *f = dyn_cast<CXXForRangeStmt>(s)) return endToken(f->getBody());
         if (auto *w = dyn_cast<WhileStmt>(s)) return endToken(w->getBody());
         auto end = s->getEndLoc();
         if (isa<CompoundStmt, DeclStmt, NullStmt>(s)) return end;
@@ -693,6 +785,53 @@ class Instrumenter {
         }
     }
 
+    void rangeLoop(const CXXForRangeStmt *s) {
+        auto *base = s->getRangeInit()->IgnoreParenImpCasts();
+        if (s->getInit() || !isa<DeclRefExpr>(base) || !vectorInt(base->getType()))
+            reject(s->getForLoc(), "range-based for");
+        auto *owner = variable(base);
+        auto *v = s->getLoopVariable();
+        auto type = v->getType();
+        auto item = type.getNonReferenceType();
+        if (!v->getIdentifier() || v->getName().starts_with("bugnary") ||
+            !integer(item) || item.isVolatileQualified() || type->isRValueReferenceType())
+            reject(s->getForLoc(), "range variable");
+        auto number = std::to_string(line(s->getForLoc()));
+        auto id = std::to_string(++checks);
+        auto step = "bugnaryStep" + id;
+        auto range = "bugnaryRange" + id;
+        auto origin = "bugnaryOrigin" + id;
+        auto pos = "bugnaryPosition" + id;
+        auto cell = origin + ".element(" + pos + ")";
+        auto name = v->getNameAsString();
+        ids.emplace(v, ids.size() + 1);
+        auto before = initialized;
+        initialized.insert(v);
+        std::string code = "{ auto &" + range + " = " + owner->getNameAsString() +
+            "; ::trace::Ref " + origin + " = " + ref(owner) +
+            "; ::trace::Runtime::Pin bugnaryPin(bugnaryLog, &" + range + "); for (int " +
+            pos + " = 0; bugnaryLog.rangeTest(" + number + ", " + origin + ", " +
+            step + ", " + pos + ", " + range + ".size()); ++" + pos +
+            ") { ::trace::Runtime::Scope bugnaryScope(bugnaryLog, " + step + "); ";
+        if (item.isConstQualified()) code += "const ";
+        code += scalarName(item) + (type->isReferenceType() ? " &" : " ") +
+                name + " = " + range + "[" + pos + "]; ";
+        if (type->isReferenceType()) {
+            auto *vector = cast<ClassTemplateSpecializationDecl>(base->getType()->getAsCXXRecordDecl());
+            if (!ctx.hasSameUnqualifiedType(item, vector->getTemplateArgs()[0].getAsType()))
+                reject(s->getForLoc(), "converted range reference");
+            rangeRefs.emplace(v, cell);
+        } else {
+            code += log(v, v->getLocation(), {cell}) +
+                    " ::trace::Runtime::Lifetime bugnaryLife{bugnaryLog, " + number + ", " + ref(v) + "}; ";
+        }
+        if (editor.ReplaceText(SourceRange(s->getForLoc(), s->getRParenLoc()), code))
+            reject(s->getForLoc(), "range header");
+        statement(s->getBody());
+        after(endToken(s), " } }");
+        initialized = before;
+    }
+
     void forLoop(const ForStmt *s) {
         if (s->getConditionVariable()) reject(s->getForLoc(), "loop condition declaration");
         if (auto *init = s->getInit()) {
@@ -705,9 +844,21 @@ class Instrumenter {
         }
         auto id = check(s->getCond(), s->getForLoc());
         if (auto *inc = s->getInc()) {
-            auto *op = dyn_cast<UnaryOperator>(inc->IgnoreParenImpCasts());
-            if (!op) reject(inc->getExprLoc(), "for increment");
-            increment(op, id);
+            auto *e = unwrap(inc);
+            if (auto *op = dyn_cast<UnaryOperator>(e)) increment(op, id);
+            else if (auto *assign = dyn_cast<CompoundAssignOperator>(e)) {
+                auto *v = variable(assign->getLHS());
+                if ((assign->getOpcode() != BO_AddAssign && assign->getOpcode() != BO_SubAssign) ||
+                    !integer(v->getType().getNonReferenceType())) reject(e->getExprLoc(), "for increment");
+                Reads reads{ref(v)};
+                auto rhs = expression(assign->getRHS(), reads);
+                auto loc = assign->getOperatorLoc();
+                auto text = "([&]{ ::trace::Runtime::Scope bugnaryUpdate(bugnaryLog, " + id +
+                    "); bugnaryLog.update(" + v->getNameAsString() + ", " + ref(v) + ", " +
+                    std::to_string(line(loc)) + ") " + assign->getOpcodeStr().str() +
+                    " (" + rhs + "); " + log(v, loc, reads) + " }())";
+                if (editor.ReplaceText(inc->getSourceRange(), text)) reject(loc, "for increment");
+            } else reject(inc->getExprLoc(), "for increment");
         }
         auto before = initialized;
         controlled(s->getBody(), s->getRParenLoc(), id);
@@ -753,7 +904,7 @@ class Instrumenter {
                 if (previous && scalarType(previous->getType()) && scalarType(v->getType())) {
                     auto comma = Lexer::findNextToken(previous->getEndLoc(), sm, ctx.getLangOpts());
                     std::string type = v->getType().isConstQualified() ? "const " : "";
-                    type += v->getType()->isBooleanType() ? "bool " : "int ";
+                    type += scalarName(v->getType()) + " ";
                     if (!comma || !comma->is(tok::comma) ||
                         editor.ReplaceText(comma->getLocation(), 1, ";" + text + "\n    " + type))
                         reject(v->getLocation(), "multiple declaration");
@@ -830,10 +981,13 @@ class Instrumenter {
             returnStatement(ret);
         } else if (auto *call = dyn_cast<CallExpr>(stmt)) {
             Reads reads;
-            auto code = invoke(call, reads);
+            auto *fn = call->getDirectCallee();
+            bool swap = fn && fn->isInStdNamespace() && fn->getNameAsString() == "swap" &&
+                        call->getNumArgs() == 2 && !isa<CXXMemberCallExpr>(call);
+            auto code = swap ? swapCode(call) : invoke(call, reads);
             if (editor.ReplaceText(call->getSourceRange(), code)) reject(loc, "call");
-        } else if (isa<CXXForRangeStmt>(stmt)) {
-            reject(loc, "range-based for");
+        } else if (auto *loop = dyn_cast<CXXForRangeStmt>(stmt)) {
+            rangeLoop(loop);
         } else if (isa<DoStmt>(stmt)) {
             reject(loc, "do-while");
         } else if (isa<SwitchStmt>(stmt)) {
@@ -984,7 +1138,9 @@ int main(int argc, char **argv) {
         row = row.trim();
         if (row.consume_front("#include")) {
             row = row.trim();
-            if (row == "<algorithm>" || row == "<vector>" || row == "<iostream>" || row == "<bits/stdc++.h>") continue;
+            if (row == "<algorithm>" || row == "<vector>" || row == "<iostream>" ||
+                row == "<cstdlib>" || row == "<cmath>" || row == "<utility>" ||
+                row == "<climits>" || row == "<bits/stdc++.h>") continue;
             llvm::errs() << "unsupported: include " << row.split(' ').first.take_front(80)
                          << " at line " << number << "\n";
             return 1;

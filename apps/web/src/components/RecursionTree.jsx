@@ -5,7 +5,6 @@ import { Network } from 'lucide-react';
 import { nodeLimit, signature } from '../callState.js';
 
 const rowHeight = 84;
-const layout = tree().nodeSize([152, rowHeight]).separation(() => 1);
 const edge = linkVertical().x(d => d.x).y(d => d.y);
 
 function caption(node, current) {
@@ -16,11 +15,19 @@ function caption(node, current) {
 
 export default function RecursionTree({ state, select }) {
   const viewport = useRef(null);
-  const root = layout(hierarchy(state.main));
+  const root = hierarchy(state.main);
   const nodes = root.descendants();
+  // Keep long decimal arguments and results readable without rounding them.
+  const chars = Math.max(15, ...nodes.map(({ data }) => {
+    const name = signature(data);
+    const result = caption(data, false);
+    return /\d{13,}/.test(name + ' ' + result) ? Math.max(name.length, result.length + 5) : 0;
+  }));
+  const half = chars === 15 ? 68 : Math.min(320, chars * 4 + 16);
+  tree().nodeSize([half * 2 + 16, rowHeight]).separation(() => 1)(root);
   const xs = nodes.map(n => n.x);
-  const left = Math.min(...xs) - 84;
-  const width = Math.max(...xs) + 84 - left;
+  const left = Math.min(...xs) - half - 16;
+  const width = Math.max(...xs) + half + 16 - left;
   const height = root.height * rowHeight + 86;
   const focus = nodes.find(n => n.data.frame === state.current);
 
@@ -56,12 +63,12 @@ export default function RecursionTree({ state, select }) {
               }
             }}>
             <title>{label}</title>
-            <rect x="-68" y="-27" width="136" height="54" rx="9" />
-            <text x="-56" y="-6">{name.length > 15 ? name.slice(0, 14) + '…' : name}</text>
-            <text x="-56" y="15" className="node-status">
-              {detail.length > 12 ? '↳ ' + node.result : detail}
+            <rect x={-half} y="-27" width={2 * half} height="54" rx="9" />
+            <text x={12 - half} y="-6">{name.length > Math.min(chars, 76) ? name.slice(0, Math.min(chars, 76) - 1) + '…' : name}</text>
+            <text x={12 - half} y="15" className="node-status">
+              {detail.length > 12 && half === 68 ? '↳ ' + node.result : detail}
             </text>
-            <text x="56" y="15" textAnchor="end" className="node-id">#{node.frame}</text>
+            <text x={half - 12} y="15" textAnchor="end" className="node-id">#{node.frame}</text>
           </g>;
         })}
       </svg>
