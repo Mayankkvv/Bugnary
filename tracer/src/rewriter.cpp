@@ -37,9 +37,18 @@ class Instrumenter {
         return ctx.hasSameUnqualifiedType(type, ctx.IntTy) ||
                ctx.hasSameUnqualifiedType(type, ctx.LongLongTy);
     }
-    bool scalarType(QualType type) const { return integer(type) || type->isBooleanType(); }
+    bool character(QualType type) const { return ctx.hasSameUnqualifiedType(type, ctx.CharTy); }
+    bool stringType(QualType type) const {
+        auto *record = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+        return record && record->isInStdNamespace() && record->getName() == "basic_string" &&
+               character(record->getTemplateArgs()[0].getAsType());
+    }
+    bool scalarType(QualType type) const { return integer(type) || type->isBooleanType() || character(type); }
     std::string scalarName(QualType type) const {
         if (type->isBooleanType()) return "bool";
+        if (character(type)) return "char";
+        if (stringType(type)) return "::std::string";
         return ctx.hasSameUnqualifiedType(type, ctx.LongLongTy) ? "long long" : "int";
     }
     std::map<const VarDecl *, std::string> rangeRefs;
@@ -77,7 +86,7 @@ class Instrumenter {
 
     std::string scalar(const VarDecl *v, SourceLocation loc) {
         if (sequences.count(v)) reject(loc, "array without subscript");
-        if (initialized.count(v)) return v->getNameAsString();
+        if (initialized.count(v) && !character(v->getType().getNonReferenceType())) return v->getNameAsString();
         return "bugnaryLog.checked(" + v->getNameAsString() + ", " + ref(v) +
                ", " + std::to_string(line(loc)) + ")";
     }
@@ -112,7 +121,7 @@ class Instrumenter {
 
     const VarDecl *vectorObject(const CXXMemberCallExpr *call) {
         auto *base = call->getImplicitObjectArgument()->IgnoreParenImpCasts();
-        if (!isa<DeclRefExpr>(base) || !vectorInt(base->getType()))
+        if (!isa<DeclRefExpr>(base) || (!vectorInt(base->getType()) && !stringType(base->getType())))
             reject(call->getExprLoc(), "method " + call->getMethodDecl()->getNameAsString() + "()");
         auto *v = variable(base);
         if (!sequences.count(v) || pendingSequences.count(v))
@@ -126,7 +135,7 @@ class Instrumenter {
         if (name == "back") return access(call, reads, false, false);
         auto *v = vectorObject(call);
         auto args = v->getNameAsString() + ", " + ref(v) + ", " + std::to_string(line(loc));
-        if (name == "size" || name == "empty") {
+        if (name == "size" || name == "length" || name == "empty") {
             auto saved = "bugnaryRead" + std::to_string(++snapshots);
             reads.push_back(saved);
             auto length = "bugnaryLog.length(" + args + ", " + saved + ")";
@@ -155,6 +164,66 @@ class Instrumenter {
         reject(loc, "method " + name + "()");
     }
 
+    std::string bindChar(const Expr *arg, const std::string &object, const std::string &position) {
+        Reads selectors;
+        std::string slot, identity, hold;
+        if (subscript(arg) || isBack(arg)) {
+            access(arg, selectors, true, false, false, &slot, &identity);
+            auto *owner = isBack(arg) ? vectorObject(cast<CXXMemberCallExpr>(arg)) : variable(part(arg, 0));
+            hold = object + ".hold(&" + owner->getNameAsString() + "); ";
+        } else {
+            auto *v = variable(arg);
+            slot = v->getNameAsString();
+            identity = ref(v);
+        }
+        return "([&]() -> auto& { auto &bugnaryChar = " + slot + "; " + hold + "return " + object +
+               ".bind(" + position + ", bugnaryChar, " + identity + ", " + arguments(selectors) + "); }())";
+    }
+
+    // Build the text and its per-byte provenance together. In particular, a
+    // self-append must snapshot the old cells before any storage is moved.
+    std::string textExpression(const Expr *expr) {
+        auto *e = unwrap(expr);
+        auto loc = e->getExprLoc();
+        if (auto *ctor = dyn_cast<CXXConstructExpr>(e)) {
+            unsigned n = 0;
+            for (auto *arg : ctor->arguments()) if (!isa<CXXDefaultArgExpr>(arg)) ++n;
+            if (!n) return "::trace::Runtime::Text{}";
+            if (n == 1) return textExpression(ctor->getArg(0));
+            if (n == 2 && ctor->getArg(0)->IgnoreParenImpCasts()->getType()->isIntegerType()) {
+                Reads countReads, charReads;
+                auto count = expression(ctor->getArg(0), countReads);
+                auto value = expression(ctor->getArg(1), charReads);
+                return "([&]{ ::std::string bugnaryFill(" + count + ", " + value +
+                       "); return bugnaryLog.fillText(::std::move(bugnaryFill), " +
+                       arguments(countReads) + ", " + arguments(charReads) + "); }())";
+            }
+            reject(loc, "string constructor");
+        }
+        if (isa<StringLiteral>(e)) return "bugnaryLog.piece(" + source(e) + ")";
+        if (auto *op = dyn_cast<CXXOperatorCallExpr>(e); op && op->getOperator() == OO_Plus) {
+            auto left = textExpression(op->getArg(0));
+            auto right = textExpression(op->getArg(1));
+            return "(" + left + " + " + right + ")";
+        }
+        if (isa<DeclRefExpr>(e) && stringType(e->getType())) {
+            auto *v = variable(e);
+            if (!sequences.count(v)) reject(loc, "string before initialization");
+            return "bugnaryLog.snapshot(" + v->getNameAsString() + ", " + ref(v) + ")";
+        }
+        Reads inputs;
+        if (stringType(e->getType())) {
+            auto *call = dyn_cast<CallExpr>(e);
+            if (!call || isa<CXXOperatorCallExpr>(call)) reject(loc, "string expression");
+            auto code = invoke(call, inputs);
+            return "([&]{ auto bugnaryText = " + code + "; return bugnaryLog.piece("
+                   "::std::move(bugnaryText), " + arguments(inputs) + "); }())";
+        }
+        auto code = expression(e, inputs);
+        return "([&]{ char bugnaryByte = (" + code + "); return bugnaryLog.character(bugnaryByte, " +
+               arguments(inputs) + "); }())";
+    }
+
     std::string invoke(const CallExpr *call, Reads &reads) {
         auto loc = call->getExprLoc();
         auto *fn = call->getDirectCallee();
@@ -173,7 +242,19 @@ class Instrumenter {
         if (returns) code += "auto bugnaryAnswer = ";
         code += "::" + name + "(" + object;
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
-            if (fn->getParamDecl(i)->getType()->isReferenceType()) {
+            auto type = fn->getParamDecl(i)->getType();
+            auto *actual = call->getArg(i)->IgnoreParenImpCasts();
+            auto position = std::to_string(i);
+            if (type->isReferenceType() && character(type.getNonReferenceType()) &&
+                (isa<DeclRefExpr>(actual) || subscript(actual) || isBack(actual))) {
+                code += ", " + bindChar(actual, object, position);
+                continue;
+            }
+            if (stringType(type) && (!type->isReferenceType() || !isa<DeclRefExpr>(actual))) {
+                code += ", " + object + ".stringArgument(" + position + ", " + textExpression(actual) + ")";
+                continue;
+            }
+            if (type->isReferenceType() && !character(type.getNonReferenceType())) {
                 code += ", " + bindVector(call->getArg(i), object, i);
                 auto *arg = call->getArg(i)->IgnoreParenImpCasts();
                 auto *param = fn->getDefinition()->getParamDecl(i);
@@ -281,6 +362,7 @@ class Instrumenter {
         auto *e = expr->IgnoreParenImpCasts();
         if (auto *clean = dyn_cast<ExprWithCleanups>(e)) return expression(clean->getSubExpr(), reads);
         if (auto *tmp = dyn_cast<MaterializeTemporaryExpr>(e)) return expression(tmp->getSubExpr(), reads);
+        if (auto *tmp = dyn_cast<CXXBindTemporaryExpr>(e)) return expression(tmp->getSubExpr(), reads);
         auto loc = e->getExprLoc();
         if (loc.isMacroID()) {
             auto start = sm.getExpansionLoc(loc);
@@ -291,6 +373,24 @@ class Instrumenter {
             reject(loc, "macro");
         }
         if (subscript(e)) return access(e, reads, false, false);
+        if (stringType(e->getType())) {
+            auto saved = "bugnaryRead" + std::to_string(++snapshots);
+            reads.push_back(saved);
+            return "bugnaryLog.materialize(" + textExpression(e) + ", " + saved + ")";
+        }
+        if (auto *op = dyn_cast<CXXOperatorCallExpr>(e); op && op->getNumArgs() == 2 &&
+            (stringType(op->getArg(0)->getType()) || stringType(op->getArg(1)->getType()))) {
+            auto kind = op->getOperator();
+            if (kind != OO_EqualEqual && kind != OO_ExclaimEqual && kind != OO_Less && kind != OO_Greater)
+                reject(loc, "string operator");
+            auto left = expression(op->getArg(0), reads);
+            auto right = expression(op->getArg(1), reads);
+            return "(" + left + " " + getOperatorSpelling(kind) + " " + right + ")";
+        }
+        if (isa<StringLiteral>(e)) return source(e);
+        if (auto *cast = dyn_cast<ExplicitCastExpr>(e); cast &&
+            (character(e->getType()) || integer(e->getType())) && cast->getSubExpr()->getType()->isIntegerType())
+            return "static_cast<" + scalarName(e->getType()) + ">(" + expression(cast->getSubExpr(), reads) + ")";
         if (auto *call = dyn_cast<CallExpr>(e)) {
             auto *fn = call->getDirectCallee();
             auto name = fn ? fn->getNameAsString() : "";
@@ -310,11 +410,11 @@ class Instrumenter {
         if (isa<IntegerLiteral, CharacterLiteral, CXXBoolLiteralExpr>(e)) return source(e);
         if (isa<DeclRefExpr>(e)) {
             auto *v = variable(e);
-            if (rangeRefs.count(v)) {
+            if (rangeRefs.count(v) || character(e->getType())) {
                 auto saved = "bugnaryRead" + std::to_string(++snapshots);
                 reads.push_back(saved);
-                return "bugnaryLog.recordRead(" + v->getNameAsString() + ", " +
-                       rangeRefs.at(v) + ", " + std::to_string(line(loc)) + ", " + saved + ")";
+                return "bugnaryLog.recordRead(" + scalar(v, loc) + ", " +
+                       ref(v) + ", " + std::to_string(line(loc)) + ", " + saved + ")";
             }
             reads.push_back(ref(v));
             return scalar(v, loc);
@@ -451,6 +551,16 @@ class Instrumenter {
                 reads.push_back(size);
                 index = "bugnaryLog.lastIndex(" + v->getNameAsString() + ", " + ref(v) +
                         ", " + std::to_string(line(e->getExprLoc())) + ", " + size + ")";
+            } else if (auto *op = dyn_cast<UnaryOperator>(part(e, 1));
+                       stringType(v->getType()) && op && op->isIncrementDecrementOp() &&
+                       ctx.hasSameUnqualifiedType(op->getType(), ctx.IntTy)) {
+                auto *counter = variable(op->getSubExpr());
+                auto savedIndex = "bugnaryRead" + std::to_string(++snapshots);
+                reads.push_back(savedIndex);
+                index = "bugnaryLog.change(" + std::to_string(line(op->getExprLoc())) + ", " +
+                        ref(counter) + ", " + counter->getNameAsString() +
+                        (op->isIncrementOp() ? ", 1" : ", -1") +
+                        (op->isPostfix() ? ", true, &" : ", false, &") + savedIndex + ")";
             } else index = indexCode(part(e, 1), reads);
             code = "bugnaryLog." + method + "(" + v->getNameAsString() +
                    ", (" + saved + " = (" + index + ")), " + ref(v) + tail;
@@ -629,6 +739,13 @@ class Instrumenter {
                 } else {
                     auto *v = variable(arg);
                     slot = v->getNameAsString();
+                    if (stringType(v->getType())) {
+                        auto lineNo = std::to_string(line(arg->getExprLoc()));
+                        text += "bugnaryLog.checkMutation(" + lineNo + ", " + ref(v) + ", " + slot +
+                                "); ::std::cin >> " + slot + "; bugnaryLog.makeText(" + lineNo +
+                                ", " + ref(v) + ", bugnaryLog.piece(" + slot + ")); ";
+                        return;
+                    }
                     record = log(v, arg->getExprLoc(), {});
                 }
                 text += "::std::cin >> " + slot + ";" + record + "\n    ";
@@ -767,7 +884,17 @@ class Instrumenter {
 
     void increment(const UnaryOperator *op, const std::string &id = "") {
         if (!op->isIncrementDecrementOp()) reject(op->getExprLoc(), "unary statement");
-        if (subscript(op->getSubExpr()->IgnoreParenImpCasts()))
+        auto *operand = op->getSubExpr()->IgnoreParenImpCasts();
+        if (id.empty() && (subscript(operand) || isBack(operand))) {
+            Reads reads;
+            std::string slot;
+            auto record = access(operand, reads, true, true, false, &slot);
+            if (editor.ReplaceText(op->getSourceRange(), slot + (op->isIncrementOp() ? " += 1" : " -= 1")))
+                reject(op->getExprLoc(), "indexed increment");
+            append(op, record);
+            return;
+        }
+        if (subscript(operand))
             reject(op->getExprLoc(), op->isIncrementOp() ? "indexed ++" : "indexed --");
         auto *v = variable(op->getSubExpr());
         auto loc = op->getExprLoc();
@@ -787,14 +914,15 @@ class Instrumenter {
 
     void rangeLoop(const CXXForRangeStmt *s) {
         auto *base = s->getRangeInit()->IgnoreParenImpCasts();
-        if (s->getInit() || !isa<DeclRefExpr>(base) || !vectorInt(base->getType()))
+        bool text = stringType(base->getType());
+        if (s->getInit() || !isa<DeclRefExpr>(base) || (!vectorInt(base->getType()) && !text))
             reject(s->getForLoc(), "range-based for");
         auto *owner = variable(base);
         auto *v = s->getLoopVariable();
         auto type = v->getType();
         auto item = type.getNonReferenceType();
         if (!v->getIdentifier() || v->getName().starts_with("bugnary") ||
-            !integer(item) || item.isVolatileQualified() || type->isRValueReferenceType())
+            !(integer(item) || (text && character(item))) || item.isVolatileQualified() || type->isRValueReferenceType())
             reject(s->getForLoc(), "range variable");
         auto number = std::to_string(line(s->getForLoc()));
         auto id = std::to_string(++checks);
@@ -866,6 +994,63 @@ class Instrumenter {
         if (s->getInit()) after(endToken(s), "\n    }");
     }
 
+    void textDeclaration(const DeclStmt *ds, bool outer) {
+        std::string code;
+        for (auto *decl : ds->decls()) {
+            auto *v = dyn_cast<VarDecl>(decl);
+            if (!v || !v->hasLocalStorage() || v->hasAttrs() || !v->getIdentifier() ||
+                v->getName().starts_with("bugnary")) reject(decl->getLocation(), "text declaration");
+            auto type = v->getType();
+            auto base = type.getNonReferenceType();
+            if (base.isVolatileQualified() || type->isRValueReferenceType() ||
+                (!stringType(base) && !character(base))) reject(v->getLocation(), "text declaration");
+            auto id = std::to_string(ids.emplace(v, ids.size() + 1).first->second);
+            auto lineNo = std::to_string(line(v->getLocation()));
+            auto name = v->getNameAsString();
+            auto *init = v->getInit();
+            std::string prefix = base.isConstQualified() ? "const " : "";
+            prefix += scalarName(base);
+            if (type->isReferenceType()) {
+                auto *arg = init->IgnoreParenImpCasts();
+                std::string slot, identity;
+                if (subscript(arg) || isBack(arg)) {
+                    Reads inputs;
+                    access(arg, inputs, true, false, false, &slot, &identity);
+                    auto *owner = isBack(arg) ? vectorObject(cast<CXXMemberCallExpr>(arg)) : variable(part(arg, 0));
+                    code += "::trace::Runtime::Pin bugnaryHold" + id + "(bugnaryLog, &" +
+                            owner->getNameAsString() + "); ";
+                    identity = "bugnaryLog.selected(" + identity + ", " + arguments(inputs) + ")";
+                } else if (isa<DeclRefExpr>(arg)) {
+                    auto *owner = variable(arg);
+                    slot = owner->getNameAsString();
+                    identity = ref(owner);
+                }
+                if (!slot.empty()) {
+                    code += prefix + " &" + name + " = " + slot + "; ::trace::Ref bugnaryAlias" + id +
+                            " = " + identity + "; ";
+                    rangeRefs.emplace(v, "bugnaryAlias" + id);
+                    if (stringType(base)) sequences.insert(v);
+                    continue;
+                }
+                if (!base.isConstQualified()) reject(v->getLocation(), "text reference");
+            }
+            if (stringType(base)) {
+                auto text = init ? textExpression(init) : "::trace::Runtime::Text{}";
+                code += prefix + " " + name + " = bugnaryLog.makeText(" + lineNo + ", " +
+                        ref(v) + ", " + text + "); ";
+                sequences.insert(v);
+            } else {
+                Reads reads;
+                if (!init) reject(v->getLocation(), "mixed char declaration");
+                code += prefix + " " + name + " = " + expression(init, reads) + "; ";
+                code += log(v, v->getLocation(), reads);
+            }
+            if (!outer) code += "::trace::Runtime::Lifetime bugnaryLife" + id + "{bugnaryLog, " +
+                                lineNo + ", " + ref(v) + "}; ";
+        }
+        if (editor.ReplaceText(ds->getSourceRange(), code)) reject(ds->getBeginLoc(), "text declaration");
+    }
+
     void statement(const Stmt *stmt, bool outer = false) {
         if (auto *clean = dyn_cast<ExprWithCleanups>(stmt)) return statement(clean->getSubExpr());
         auto loc = stmt->getBeginLoc();
@@ -888,6 +1073,10 @@ class Instrumenter {
         } else if (auto *op = dyn_cast<UnaryOperator>(stmt)) {
             increment(op);
         } else if (auto *ds = dyn_cast<DeclStmt>(stmt)) {
+            if (auto *first = dyn_cast<VarDecl>(*ds->decl_begin()); first &&
+                (stringType(first->getType()) || (first->getType()->isReferenceType() &&
+                 character(first->getType().getNonReferenceType()))))
+                return textDeclaration(ds, outer);
             std::string text;
             const VarDecl *previous = nullptr;
             for (auto *decl : ds->decls()) {
@@ -968,6 +1157,16 @@ class Instrumenter {
             }
             append(stmt, log(v, op->getExprLoc(), reads));
         } else if (auto *call = dyn_cast<CXXOperatorCallExpr>(stmt)) {
+            if ((call->getOperator() == OO_Equal || call->getOperator() == OO_PlusEqual) &&
+                stringType(call->getArg(0)->getType())) {
+                auto *v = variable(call->getArg(0));
+                auto rhs = textExpression(call->getArg(1));
+                auto code = "bugnaryLog.replaceText(" + std::to_string(line(call->getOperatorLoc())) +
+                    ", " + ref(v) + ", " + v->getNameAsString() + ", " + rhs +
+                    (call->getOperator() == OO_PlusEqual ? ", true)" : ", false)");
+                if (editor.ReplaceText(call->getSourceRange(), code)) reject(loc, "string assignment");
+                return;
+            }
             bool input = call->getOperator() == OO_GreaterGreater;
             Reads args;
             std::string text;
@@ -1018,16 +1217,16 @@ public:
                 fn->isConstexpr() || fn->getName().starts_with("bugnary"))
                 reject(decl->getLocation(), decl->getDeclKindName());
             auto result = fn->getReturnType();
-            if (!result->isVoidType() && !scalarType(result))
+            if (!result->isVoidType() && !scalarType(result) && !(stringType(result) && !result->isReferenceType()))
                 reject(fn->getLocation(), "return type " + typeName(result));
             for (auto *p : fn->parameters()) {
                 auto type = p->getType();
                 if (type->isReferenceType()) {
                     auto base = type->getPointeeType();
                     if (!type->isLValueReferenceType() || base.isVolatileQualified() ||
-                        (!vectorInt(base) && !vectorMatrix(base)))
+                        (!vectorInt(base) && !vectorMatrix(base) && !stringType(base) && !character(base)))
                         reject(p->getLocation(), "reference parameter");
-                } else if (!scalarType(type)) {
+                } else if (!scalarType(type) && !stringType(type)) {
                     reject(p->getLocation(), "function parameter " + typeName(p->getOriginalType()));
                 }
                 if (p->hasDefaultArg() || type.isVolatileQualified() ||
@@ -1066,13 +1265,18 @@ public:
                     auto name = p->getNameAsString();
                     auto value = name;
                     unsigned declaration = ids.at(p);
+                    if (stringType(p->getType())) sequences.insert(p);
+                    std::string declared = std::to_string(declaration);
                     if (p->getType()->isReferenceType()) {
-                        sequences.insert(p);
+                        if (!character(p->getType().getNonReferenceType())) sequences.insert(p);
                         if (vectorMatrix(p->getType()->getPointeeType())) matrices.insert(p);
-                        declaration = 0;
+                        auto bound = "bugnaryCaller.bound(" + std::to_string(p->getFunctionScopeIndex()) + ")";
+                        declared = "(" + bound + " ? 0u : " + declared + "u)";
                         value = "\"&\" + " + ref(p) + ".label()";
+                        if (stringType(p->getType()) || character(p->getType().getNonReferenceType()))
+                            value = "(" + bound + " ? ::trace::Value(" + value + ") : ::trace::Value(" + name + "))";
                     }
-                    setup += "{\"" + name + "\", " + std::to_string(declaration) + ", " +
+                    setup += "{\"" + name + "\", " + declared + ", " +
                         std::to_string(line(p->getLocation())) + ", " + value + "},";
                 }
                 setup += "});";
@@ -1138,7 +1342,7 @@ int main(int argc, char **argv) {
         row = row.trim();
         if (row.consume_front("#include")) {
             row = row.trim();
-            if (row == "<algorithm>" || row == "<vector>" || row == "<iostream>" ||
+            if (row == "<algorithm>" || row == "<vector>" || row == "<iostream>" || row == "<string>" ||
                 row == "<cstdlib>" || row == "<cmath>" || row == "<utility>" ||
                 row == "<climits>" || row == "<bits/stdc++.h>") continue;
             llvm::errs() << "unsupported: include " << row.split(' ').first.take_front(80)

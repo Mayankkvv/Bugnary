@@ -37,7 +37,8 @@ export function variableState(events, index) {
         continue;
       }
       variables.set(key, {
-        key, frame: e.ownerFrame ?? e.frame, name: e.target.split('[')[0], line: e.line, size: e.size, kind: e.kind,
+        key, frame: e.ownerFrame ?? e.frame, name: e.target.split('[')[0],
+        line: e.kind === 'string' ? variables.get(key)?.line ?? e.line : e.line, size: e.size, kind: e.kind,
         rows: e.rows, columns: e.columns,
         values: new Map(), lastWrites: new Map(), reads: new Set(), writes: new Set(),
       });
@@ -47,6 +48,7 @@ export function variableState(events, index) {
       // Resize the existing object, including writes made through an alias.
       variable.size = e.newSize;
       if (i === index) variable.sizeWritten = true;
+      if (e.operation === 'append') continue;
       if (e.operation === 'pop_back') {
         variable.values.delete(e.newSize);
         variable.lastWrites.delete(e.newSize);
@@ -54,6 +56,7 @@ export function variableState(events, index) {
       }
     }
     if (e.type === 'write') {
+      if (e.kind === 'char' && e.index == null) variable.kind = 'char';
       const cell = cellKey(e);
       variable.values.set(cell, e.value);
       variable.lastWrites.set(cell, e.step);

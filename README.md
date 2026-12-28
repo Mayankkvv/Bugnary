@@ -396,12 +396,12 @@ rewriter can instrument.
 | --- | --- | --- |
 | Program | One C++17 file with parameterless `main`, nested blocks, basic `cin` and `cout` | The LeetCode `Solution` wrapper, global and static storage, general preprocessor directives, arbitrary headers and library calls |
 | Integers | Local `int` and `long long`, including const values, checked arithmetic, comparisons, scalar `+=` and `-=`, binary `min` and `max`, `abs` and `swap` | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments, nested assignments and `std::sort` |
-| Characters and strings | Character literals and literal text in output | `char` variables, parameters and results, character buffers, `std::string` storage, input, indexing, mutation, concatenation and methods |
+| Characters and strings | `char` and `std::string` values, mutable and const references, indexed bytes, input, concatenation, comparison and range loops | C-style character buffers, wide strings and other string methods such as `substr`, `find` and `erase` |
 | Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and Boolean references |
-| Arrays | Fixed-size 1D and 2D `int` arrays, indexed reads, writes and compound updates | Other element types, variable-length arrays, higher dimensions, array parameters, incrementing a cell or an index inside a subscript |
+| Arrays | Fixed-size 1D and 2D `int` arrays, indexed reads, writes and compound updates | Other element types, variable-length arrays, higher dimensions, array parameters, incrementing an index inside an array subscript |
 | Vectors | `vector<int>` and `vector<long long>` with `size`, `empty`, `back`, `push_back` and `pop_back`. Rectangular 2D vectors of either integer type, runtime sizes, initializer lists, indexed operations, mutable and const references including rows | Matrix row insertion or resizing, other element types, ragged rows, higher dimensions, copying and whole-vector assignment, temporary vector arguments, iterators and methods including `at`, `resize`, `clear`, `begin` and `end` |
-| Control | `if/else`, `while`, range loops on named vectors, `for` with a condition and optional `++`, `--`, `+=` or `-=`, `break`, `continue`, short-circuit checks and scalar `?:` | `do-while`, missing loop conditions, condition declarations and assignments, `if` initializers and `switch` |
-| Functions | Direct calls, recursion up to 64 active user calls, named `int`, `long long` and `bool` values, vector references, scalar and `void` returns | Other parameter and result types, scalar references, vectors by value, indirect calls, lambdas, member functions, default arguments and variadic functions |
+| Control | `if/else`, `while`, range loops on named vectors and strings, `for` with a condition and optional `++`, `--`, `+=` or `-=`, `break`, `continue`, short-circuit checks and scalar `?:` | `do-while`, missing loop conditions, condition declarations and assignments, `if` initializers and `switch` |
+| Functions | Direct calls, recursion up to 64 active user calls, named `int`, `long long`, `bool`, `char` and `std::string` values, vector and text references, scalar, string and `void` returns | Other parameter and result types, numeric references, vectors by value, indirect calls, lambdas, member functions, default arguments and variadic functions |
 
 Version 1 explicitly excludes user pointers, classes other than `Solution`,
 user templates, threads, file and network access, and map/set visualization.
@@ -424,7 +424,7 @@ answer back to the base return at step 17. Run `npm.cmd run test:e2e` to
 refresh the local screenshots in `build/phase4/`.
 
 CTest compares original and instrumented stdout and exit status on the
-defined inputs for 26 programs in `tests/samples` and 15 in `tests/bugs`.
+defined inputs for 30 programs in `tests/samples` and 16 in `tests/bugs`.
 This includes the nested calls in `basic.cpp` and safe mode 0 of
 `matrix_bounds.cpp`. For unsafe inputs the tests check warnings and safe
 stops without executing the invalid original. The hand-instrumented
@@ -434,7 +434,7 @@ fixtures are outside the output comparison.
 Warnings stop the checked program with status 3 and leave a partial trace.
 The warning's `line` refers to the original file. Its `value` is
 `out_of_bounds`, `uninitialized_read`, `signed_overflow`, `invalid_shift`,
-`division_by_zero`, `empty_vector`, `range_invalidated`, `recursion_depth` or `missing_return`.
+`division_by_zero`, `empty_vector`, `empty_string`, `range_invalidated`, `recursion_depth` or `missing_return`.
 The arithmetic checks cover supported integer operations, including remainder
 by zero and the signed minimum divided by -1. They do not validate arbitrary C++.
 
@@ -531,11 +531,42 @@ identifies its storage by frame, declaration ID and optional element index.
 Sequence kind and size are stored on the first element write or the
 `declare` event. Each event refers to the original source line.
 
-Use plain includes for `<iostream>`, `<vector>`, `<algorithm>`, `<utility>`,
+Use plain includes for `<string>`, `<iostream>`, `<vector>`, `<algorithm>`, `<utility>`,
 `<cstdlib>`, `<cmath>`, `<climits>` or `<bits/stdc++.h>`.
 Preprocessing is restricted. Local names beginning with `bugnary` are reserved.
 Use defined arithmetic for output comparisons. A checked arithmetic error
 stops execution before the invalid operation.
+
+### Characters and strings
+
+Use named C++17 `char` and `std::string` values, including const and mutable
+references. Passing a string by value creates separate cells in the new
+frame. A reference keeps the caller's identity. Functions can return
+characters and strings by value. Use `cin >> s >> ch` for whitespace-delimited
+input. A character can be subtracted from another character to form an
+integer index, as in `count[s[i] - 'a']++`.
+
+The tracer supports indexed reads and writes, assignment, `+=`, `+`, `==`,
+`!=`, `<`, `>`, `size()`, `length()`, `empty()`, `back()`, `push_back()` and
+`pop_back()`. Range loops can copy characters or bind them by reference.
+Unsupported methods report the original source line. Growth, shrinkage
+or replacement while a range or character reference is held can invalidate
+that reference, so the tracer stops with `range_invalidated`.
+
+The variable panel follows C++ byte offsets. A space is shown as ␠, a
+newline as `\n`, a tab as `\t` and a null byte as `\0`. Non-ASCII bytes
+use hexadecimal escapes. Text is rendered as plain React text. The tracer
+treats only indices below the length as cells, including for reads. It
+stops with `out_of_bounds` at `s.size()` or beyond, and `empty_string`
+for a last-element operation on an empty string.
+
+| Sample | Input | Output | What to inspect |
+| --- | --- | --- | --- |
+| `tests/samples/palindrome.cpp` | `ababa` | `1` | Recursive checks read the original string. |
+| `tests/samples/frequency.cpp` | `ababa a` | `3 3` | An indexed histogram and a range loop agree. |
+| `tests/bugs/wrong_character.cpp` | None | `a` instead of `t` | Select **Last**, then `result[2]`. Step 10 used `word[1]` because step 5 set `index` to 1. |
+
+Run `node --test tests/check_step28.mjs` after rebuilding the sandbox.
 
 ### Wide integers, standard functions and conditional values
 
@@ -565,8 +596,7 @@ Run `node --test tests/check_step27.mjs` after rebuilding the sandbox.
 
 ## Trace free functions and recursion
 
-Use named `int`, `long long` or `bool` parameters by value or pass supported vectors by reference. Functions may return
-`int`, `long long`, `bool` or `void`. The rewriter keeps each argument in its original
+Use named `int`, `long long`, `bool`, `char` or `std::string` parameters by value. Functions may also take vector, string and character references and return a supported value or `void`. The rewriter keeps each argument in its original
 call position. C++17 leaves the order between arguments unspecified.
 Use the same Clang toolchain to compare the original and traced runs.
 Array and scalar references, pointer parameters, default arguments and

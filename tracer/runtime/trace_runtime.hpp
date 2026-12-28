@@ -17,7 +17,7 @@
 
 namespace trace {
 using Step = unsigned;
-using Value = std::variant<int, long long, bool, std::string, std::nullptr_t>;
+using Value = std::variant<int, long long, bool, char, std::string, std::nullptr_t>;
 
 // Frame IDs identify invocations. Declaration IDs identify source declarations.
 // Names are display labels only.
@@ -38,6 +38,7 @@ struct Ref {
     std::shared_ptr<const std::vector<Dependency>> rowSources;
     // A structural write updates the shape without redeclaring the sequence.
     std::optional<std::size_t> newSize = std::nullopt;
+    bool text = false;
     // A vector reference may already denote one row of its owning matrix.
     Ref element(int i, std::optional<int> col = std::nullopt) const {
         Ref result = *this;
@@ -59,17 +60,53 @@ struct Dependency {
 
 class Runtime {
 public:
+    // Keep the origin of each byte until a copy, concatenation or assignment
+    // publishes its writes. The length has its own dependency chain.
+    struct Text {
+        std::string value;
+        std::vector<Dependency> length;
+        std::vector<std::vector<Dependency>> cells;
+        Text operator+(Text right) &&;
+    };
+    Text snapshot(const std::string &value, Ref ref) const;
+    Text piece(std::string value, std::initializer_list<Ref> refs = {}) const;
+    Text character(char value, std::initializer_list<Ref> refs) const;
+    Text fillText(std::string value, std::initializer_list<Ref> count,
+                  std::initializer_list<Ref> chars) const {
+        auto text = piece(std::move(value), chars);
+        text.length = dependencies(count);
+        return text;
+    }
+    Ref selected(Ref ref, std::initializer_list<Ref> selectors) const {
+        if (selectors.size())
+            ref.rowSources = std::make_shared<std::vector<Dependency>>(dependencies(selectors));
+        return ref;
+    }
+    std::string materialize(Text text, Ref &sources) const;
+    std::string makeText(unsigned line, Ref ref, Text text);
+    void replaceText(unsigned line, Ref ref, std::string &dest, Text text, bool append);
+    void checkMutation(unsigned line, Ref ref, const std::string &dest);
     unsigned frame() const { return current; }
     static constexpr unsigned depthLimit = 64;
 
     // Arguments stay in their native call positions. Capture each operand's
     // provenance before entering the callee, including results of nested calls.
+    struct Pin;
     struct Call {
         Runtime &log;
         unsigned line;
         std::string name;
         std::vector<std::vector<Dependency>> inputs;
         std::map<unsigned, Ref> aliases;
+        std::vector<std::unique_ptr<Pin>> pins;
+        void hold(const void *owner) { pins.push_back(std::make_unique<Pin>(log, owner)); }
+        std::map<unsigned, Text> texts;
+        std::string stringArgument(unsigned index, Text text) {
+            auto value = std::move(text.value);
+            texts.emplace(index, std::move(text));
+            return value;
+        }
+        bool bound(unsigned index) const { return aliases.count(index); }
         Ref result{};
         Call(Runtime &log, unsigned line, const char *name, unsigned count);
         template<class T>
@@ -236,7 +273,7 @@ public:
         return more;
     }
 
-    template<class T> std::size_t length(const std::vector<T> &items, Ref ref, unsigned line, Ref &saved) {
+    template<class Sequence> std::size_t length(const Sequence &items, Ref ref, unsigned line, Ref &saved) {
         saved = sizeRef(ref);
         saved.sourceStep = dependency(saved).from;
         emit(line, ref.frame, saved.label(), static_cast<int>(items.size()),
@@ -244,14 +281,14 @@ public:
         return items.size();
     }
 
-    template<class T> int lastIndex(const std::vector<T> &items, Ref ref, unsigned line, Ref &saved) {
-        if (items.empty()) stop(line, ref, "empty_vector");
+    template<class Sequence> int lastIndex(const Sequence &items, Ref ref, unsigned line, Ref &saved) {
+        if (items.empty()) stop(line, ref, std::is_same_v<Sequence, std::string> ? "empty_string" : "empty_vector");
         saved = sizeRef(ref);
         saved.sourceStep = dependency(saved).from;
         return static_cast<int>(items.size() - 1);
     }
 
-    template<class T> void push(std::vector<T> &items, Ref ref, unsigned line, T value,
+    template<class Sequence> void push(Sequence &items, Ref ref, unsigned line, typename Sequence::value_type value,
                        std::initializer_list<Ref> reads) {
         // The argument is already copied, so reallocation cannot invalidate it.
         auto cell = ref.element(static_cast<int>(items.size()));
@@ -264,8 +301,8 @@ public:
         lastWrite[cell.key()] = lastWrite[ref.key()] = step;
     }
 
-    template<class T> void pop(std::vector<T> &items, Ref ref, unsigned line) {
-        if (items.empty()) stop(line, ref, "empty_vector");
+    template<class Sequence> void pop(Sequence &items, Ref ref, unsigned line) {
+        if (items.empty()) stop(line, ref, std::is_same_v<Sequence, std::string> ? "empty_string" : "empty_vector");
         if (activeRanges.count(&items)) stop(line, ref, "range_invalidated");
         items.pop_back();
         lastWrite.erase(ref.element(static_cast<int>(items.size())).key());
@@ -279,7 +316,8 @@ public:
         return value > std::numeric_limits<int>::max() ? -1 : static_cast<int>(value);
     }
     template<class T> T checked(const T &value, const Ref &ref, unsigned line) {
-        if (!lastWrite.count(ref.key())) stop(line, ref, "uninitialized_read");
+        if (!lastWrite.count(ref.key()) && !initializedSequences.count({ref.frame, ref.declaration}))
+            stop(line, ref, "uninitialized_read");
         return value;
     }
 
@@ -459,6 +497,7 @@ public:
     }
 
 private:
+    void publishText(unsigned line, Ref ref, const Text &text, std::size_t offset, bool append);
     std::multiset<const void *> activeRanges;
     unsigned current = 1, nextFrame = 2;
     std::vector<unsigned> parents;

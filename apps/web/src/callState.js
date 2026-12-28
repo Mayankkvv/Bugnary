@@ -1,3 +1,5 @@
+import { displayValue } from './displayValue.js';
+
 // The runtime allows 64 nested calls. Reserve space for the entire active
 // chain first, then fill the remaining slots with the earliest calls.
 export const nodeLimit = 120;
@@ -30,10 +32,10 @@ export function callState(events, index) {
       continue;
     }
     node.line = event.line;
-    if (event.type === 'return') node.result = event.value ?? null;
+    if (event.type === 'return') node.result = event.value == null ? null : displayValue(event.value, event.kind);
     if (event.type === 'write' && event.ownerFrame == null && event.declaration != null) {
       const param = node.params?.find(arg => arg.declaration === event.declaration);
-      if (param) param.value = event.value;
+      if (param && param.kind !== 'string') param.value = event.value;
     }
   }
 
@@ -55,6 +57,6 @@ export function callState(events, index) {
 
 export function signature(node, live = false) {
   const args = live ? node.params : node.args;
-  const values = args?.map(arg => (live ? arg.name + ' = ' : '') + (arg.value ?? '?'));
+  const values = args?.map(arg => (live ? arg.name + ' = ' : '') + displayValue(arg.value, arg.kind));
   return node.name + '(' + (values?.join(', ') ?? '?') + ')';
 }

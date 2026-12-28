@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { displayValue } from '../displayValue.js';
 
 export function Value({ variable, index, inspect }) {
   const read = variable.reads.has(index);
@@ -8,10 +9,11 @@ export function Value({ variable, index, inspect }) {
   const suffix = variable.rows != null ? index : index == null ? '' : '[' + index + ']';
   const target = variable.name + suffix;
   const step = variable.lastWrites.get(index);
+  const value = displayValue(variable.values.get(index), variable.kind === 'string' ? 'char' : variable.kind);
   return <button type="button" className="cell-value" data-access={label} title={label}
-    aria-label={'Explain ' + target + ' at line ' + variable.line + ', value ' + (variable.values.get(index) ?? '?')}
+    aria-label={'Explain ' + target + ' at line ' + variable.line + ', value ' + value}
     onClick={() => inspect({ target, step })}>
-    {String(variable.values.get(index) ?? '?')}
+    {value}
     {label && <span className="sr-only"> {label}</span>}
   </button>;
 }

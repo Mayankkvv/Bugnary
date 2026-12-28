@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import { request } from '../api.js';
+import { displayValue } from '../displayValue.js';
 
 export default function DependencySlice({ selection, events, sessionId, token, expire, index, select, close }) {
   const { step, target } = selection;
@@ -57,9 +58,9 @@ export default function DependencySlice({ selection, events, sessionId, token, e
               <button className="slice-item" aria-current={index === position ? 'step' : undefined}
                 onClick={() => select(position)}>
                 <span>Step {n}</span>{' '}<span>Line {event.line}</span>{' '}
-                <code>{event.type === 'declare' && event.kind === 'vector'
+                <code>{event.type === 'declare' && ['vector', 'string'].includes(event.kind)
                   ? event.target + '.size() = ' + (event.size ?? event.rows)
-                  : event.target + ' = ' + String(event.value ?? '?')}</code>{' '}
+                  : event.target + ' = ' + displayValue(event.value, event.kind)}</code>{' '}
                 {event.operation && <small>{event.operation} · size {event.newSize}</small>}
                 <span className="links">
                   {n === step && <small>Selected write</small>}

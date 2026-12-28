@@ -27,6 +27,7 @@ export default function VariablePanel({ events, index, inspect }) {
               : <Value variable={variable} inspect={inspect} />}
         </div>
         {sequence && <ArrayView key={index} variable={variable} inspect={inspect} />}
+        {variable.kind === 'string' && <small>␠ space · \n newline · \t tab · \0 null byte</small>}
         {matrix && <Array2DView variable={variable} inspect={inspect} />}
       </div>;
     })}

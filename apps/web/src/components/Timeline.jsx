@@ -1,11 +1,12 @@
 import { useEffect } from 'react';
+import { displayValue } from '../displayValue.js';
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, TriangleAlert } from 'lucide-react';
 
 function details(event) {
   const warning = event.warning ?? (event.type === 'warning' ? event.value : null);
-  let value = event.value ?? '?';
+  let value = displayValue(event.value, event.kind);
   if (event.type === 'call' && event.args) {
-    value = '(' + event.args.map(arg => arg.name + ' = ' + arg.value).join(', ') + ')';
+    value = '(' + event.args.map(arg => arg.name + ' = ' + displayValue(arg.value, arg.kind)).join(', ') + ')';
   }
   if (event.type === 'return' && event.value == null) value = 'void';
   if (event.type === 'frame_exit' || event.type === 'scope_exit') value = null;

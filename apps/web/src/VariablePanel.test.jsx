@@ -21,6 +21,22 @@ const click = name => fireEvent.click(screen.getByRole('button', { name }));
 const cell = label => panel().getByLabelText(label).querySelector('.cell-value');
 const scalar = () => panel().getByText('x').parentElement.querySelector('.cell-value');
 
+test('string bytes, whitespace and punctuation remain visible text and clickable on rewind', () => {
+  const inspect = vi.fn();
+  const chars = [' ', '\n', '\t', '\0', '<', '&', '\\', '"'];
+  const events = [{ ...a, kind: 'string', step: 1, size: chars.length },
+    ...chars.map((value, index) => ({ ...x, declaration: 2, kind: 'char', target: 'a[' + index + ']',
+      index, value, step: index + 2 }))];
+  render(<Viewer events={events} inspect={inspect} />);
+  click('Last');
+  expect(chars.map((_, i) => cell('a[' + i + ']').firstChild.textContent))
+    .toEqual(['␠', '\\n', '\\t', '\\0', '<', '&', '\\\\', '\\"']);
+  fireEvent.click(cell('a[1]'));
+  expect(inspect).toHaveBeenLastCalledWith({ target: 'a[1]', step: 3 });
+  click('Back');
+  expect(cell('a[7]').textContent).toBe('?');
+});
+
 const matrix = { ...a, size: undefined, rows: 2, columns: 3, step: 1 };
 const write = { type: 'write', frame: 1, declaration: 2, row: 1, column: 2, target: 'a[1][2]', line: 4 };
 

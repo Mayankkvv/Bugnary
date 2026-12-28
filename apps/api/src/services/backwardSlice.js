@@ -44,7 +44,7 @@ export async function backwardSlice(getEvent, step, {
       const source = found.get(from) ?? await getEvent(from);
       const valid = kind === 'data'
         ? source?.type === 'write' || source?.type === 'return' || source?.type === 'choice' ||
-          (source?.type === 'declare' && source.kind === 'vector')
+          (source?.type === 'declare' && ['vector', 'string'].includes(source.kind))
         : source?.type === 'branch';
       if (!valid) {
         missing.push(edge);

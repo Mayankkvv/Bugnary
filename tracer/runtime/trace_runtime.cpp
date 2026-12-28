@@ -45,6 +45,15 @@ Runtime::Frame::Frame(Call &call, unsigned endLine, bool isVoid, std::initialize
         // References already have storage in the caller.
         if (arg.declaration) {
             Ref ref{log.current, arg.declaration, arg.name};
+            if (call.texts.count(index)) {
+                auto &text = call.texts.at(index);
+                text.value = std::get<std::string>(arg.value);
+                log.publishText(arg.line, ref, text, 0, false);
+                call.aliases.emplace(index, ref);
+                ++index;
+                continue;
+            }
+            call.aliases.emplace(index, ref);
             auto step = log.emit(arg.line, log.current, ref.name, arg.value,
                                  call.inputs[index], 0, "write", &ref);
             log.lastWrite[ref.key()] = step;
@@ -95,12 +104,90 @@ void Runtime::appendReads(std::vector<Dependency> &result, std::initializer_list
     // expression on pure stores too, and only once on compound updates.
     auto selectors = destination ? destination->rowSources : nullptr;
     for (const auto &ref : refs) {
-        if (!ref.frame) continue;
-        result.push_back(dependency(ref));
+        if (ref.frame) result.push_back(dependency(ref));
         if (ref.rowSources && ref.rowSources != selectors)
             result.insert(result.end(), ref.rowSources->begin(), ref.rowSources->end());
     }
     if (selectors) result.insert(result.end(), selectors->begin(), selectors->end());
+}
+
+Runtime::Text Runtime::Text::operator+(Text right) && {
+    value += right.value;
+    for (auto &cell : right.cells) cell.insert(cell.end(), length.begin(), length.end());
+    length.insert(length.end(), right.length.begin(), right.length.end());
+    cells.insert(cells.end(), std::make_move_iterator(right.cells.begin()),
+                 std::make_move_iterator(right.cells.end()));
+    return std::move(*this);
+}
+
+Runtime::Text Runtime::snapshot(const std::string &value, Ref ref) const {
+    Text text{value, {dependency(sizeRef(ref))}, {}};
+    if (!overflow) {
+        for (std::size_t i = 0; i < value.size() && i < eventLimit; ++i)
+            text.cells.push_back({dependency(ref.element(static_cast<int>(i)))});
+    }
+    return text;
+}
+
+Runtime::Text Runtime::piece(std::string value, std::initializer_list<Ref> refs) const {
+    auto sources = dependencies(refs);
+    Text text{std::move(value), sources, {}};
+    if (!overflow)
+        text.cells.resize(std::min<std::size_t>(text.value.size(), eventLimit), sources);
+    return text;
+}
+
+Runtime::Text Runtime::character(char value, std::initializer_list<Ref> refs) const {
+    return {std::string(1, value), {}, {dependencies(refs)}};
+}
+
+std::string Runtime::materialize(Text text, Ref &sources) const {
+    auto reads = std::make_shared<std::vector<Dependency>>(std::move(text.length));
+    for (const auto &cell : text.cells)
+        reads->insert(reads->end(), cell.begin(), cell.end());
+    sources = {};
+    sources.rowSources = std::move(reads);
+    return std::move(text.value);
+}
+
+void Runtime::publishText(unsigned line, Ref ref, const Text &text, std::size_t offset, bool append) {
+    auto sizes = text.length;
+    Ref shape = ref;
+    shape.text = true;
+    if (append) {
+        sizes.push_back(dependency(sizeRef(ref)));
+        shape.newSize = offset + text.value.size();
+        lastWrite[ref.key()] = emit(line, ref.frame, sizeRef(ref).label(),
+            static_cast<int>(*shape.newSize), sizes, 0, "write", &shape);
+    } else {
+        resetSequence(ref);
+        shape.size = text.value.size();
+        lastWrite[ref.key()] = emit(line, ref.frame, ref.label(), nullptr, sizes, 0, "declare", &shape);
+        initializedSequences.emplace(ref.frame, ref.declaration);
+    }
+    for (std::size_t i = 0; i < text.value.size() && !overflow; ++i) {
+        auto cell = ref.element(static_cast<int>(offset + i));
+        auto sources = text.cells.at(i);
+        if (append) sources.push_back(sizes.back());
+        lastWrite[cell.key()] = emit(line, cell.frame, cell.label(), text.value[i], sources, 0, "write", &cell);
+    }
+}
+
+std::string Runtime::makeText(unsigned line, Ref ref, Text text) {
+    publishText(line, ref, text, 0, false);
+    return std::move(text.value);
+}
+
+void Runtime::checkMutation(unsigned line, Ref ref, const std::string &dest) {
+    if (activeRanges.count(&dest)) stop(line, ref, "range_invalidated");
+}
+
+void Runtime::replaceText(unsigned line, Ref ref, std::string &dest, Text text, bool append) {
+    checkMutation(line, ref, dest);
+    auto offset = append ? dest.size() : 0;
+    if (append) dest += text.value;
+    else dest = text.value;
+    publishText(line, ref, text, offset, append);
 }
 
 std::vector<Dependency> Runtime::dependencies(std::initializer_list<Ref> refs) const {
@@ -155,6 +242,13 @@ static json::Value jsonValue(const Value &value) {
     return std::visit([](const auto &v) -> json::Value {
         if constexpr (std::is_same_v<std::decay_t<decltype(v)>, long long>)
             return std::to_string(v);
+        else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, char>) {
+            unsigned byte = static_cast<unsigned char>(v);
+            if (byte < 128) return std::string(1, v);
+            const char *hex = "0123456789ABCDEF";
+            return std::string("\\x") + hex[byte >> 4] + hex[byte & 15];
+        } else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, std::string>)
+            return json::fixUTF8(v);
         else return json::Value(v);
     }, value);
 }
@@ -195,12 +289,17 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         {"controlledBy", controlledBy ? json::Value(controlledBy) : json::Value(nullptr)}
     };
     if (!parents.empty()) event["parentFrame"] = parents.back();
+    if (std::holds_alternative<char>(value)) event["kind"] = "char";
+    if (std::string_view(type) == "return" && std::holds_alternative<std::string>(value))
+        event["kind"] = "string";
     if (std::string_view(type) == "call") {
         json::Array arguments;
         for (const auto &arg : args) {
             json::Object item{{"name", arg.name},
                 {"value", jsonValue(arg.value)}};
             if (arg.declaration) item["declaration"] = arg.declaration;
+            if (std::holds_alternative<char>(arg.value)) item["kind"] = "char";
+            if (arg.declaration && std::holds_alternative<std::string>(arg.value)) item["kind"] = "string";
             arguments.emplace_back(std::move(item));
         }
         event["args"] = std::move(arguments);
@@ -219,12 +318,12 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         if (identity->column) event["column"] = *identity->column;
         if (identity->newSize) {
             event["newSize"] = *identity->newSize;
-            event["operation"] = identity->index ? "push_back" : "pop_back";
+            event["operation"] = identity->text ? "append" : identity->index ? "push_back" : "pop_back";
         }
         if (identity->size) {
             event[identity->columns ? "rows" : "size"] = *identity->size;
             if (identity->columns) event["columns"] = *identity->columns;
-            event["kind"] = identity->vector ? "vector" : "array";
+            event["kind"] = identity->text ? "string" : identity->vector ? "vector" : "array";
         }
     }
     if (std::string_view(type) == "declare") event["value"] = nullptr;
