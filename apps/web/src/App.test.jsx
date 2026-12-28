@@ -68,6 +68,8 @@ async function submit() {
   fill(/Expected output/, '2');
   click('Run code');
   await screen.findByText('Queued…');
+  // The queued render can precede the effect that subscribes to live status.
+  await waitFor(() => expect(socket.listenerCount('session:status')).toBe(1));
 }
 function queued() {
   reply({ id: 'one', status: 'queued' }, 201);

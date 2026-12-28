@@ -3,6 +3,8 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { expect } from '@playwright/test';
 import { test } from './services.js';
 
+test.use({ sliceDepth: 64 });
+
 test('inspect factorial and Fibonacci frames in the real player', async ({ page, site }) => {
   const button = name => page.getByRole('button', { name, exact: true });
   const slider = page.getByRole('slider', { name: 'Trace event' });
@@ -47,6 +49,41 @@ test('inspect factorial and Fibonacci frames in the real player', async ({ page,
   await button('Next').click();
   await expect(node(6)).toBeInViewport();
   await capture('factorial');
+  await button('Next').click();
+  const variables = page.getByRole('region', { name: 'Variables' });
+  const params = variables.getByRole('button', { name: /^Explain n at line 2,/ });
+  await expect(params).toHaveCount(5);
+  for (let i = 0; i < 5; i++) {
+    await expect(params.nth(i)).toHaveAccessibleName('Explain n at line 2, value ' + (5 - i));
+    await expect(variables.getByTitle('Frame : declaration').nth(i + 1)).toHaveText('Line 2 · ' + (i + 2) + ':1');
+  }
+  await params.last().click();
+  const slice = page.getByRole('region', { name: 'Dependency slice' });
+  const rows = slice.getByRole('listitem');
+  await expect(slice.getByRole('heading')).toHaveText('Dependencies for n at step 15');
+  await expect(rows.last()).toContainText('Step 15 Line 2 n = 1');
+  await expect(rows.filter({ hasText: 'Step 12 Line 2 n = 2' }).locator('.data').filter({ hasText: 'Step 15' })).toHaveCount(1);
+  await expect(slice.getByText(/truncated|missing dependencies/i)).toHaveCount(0);
+  await capture('recursive-parameters');
+  await button('Close dependencies').click();
+  await button('Last').click();
+  await expect(params).toHaveCount(0);
+  await button('Explain answer at line 8, value 120').click();
+  await expect(rows.last()).toContainText('Step 31 Line 8 answer = 120');
+  const base = rows.filter({ hasText: 'Step 17 Line 3 factorial = 1' });
+  await expect(base.locator('.data')).toContainText('Step 19');
+  await expect(slice.getByText(/truncated|missing dependencies/i)).toHaveCount(0);
+  await base.getByRole('button').click();
+  await expect(slider).toHaveValue('17');
+  await expect(node(6)).toContainText('Return 1');
+  await expect(params).toHaveCount(5);
+  await button('Next').click();
+  await expect(params).toHaveCount(4);
+  await expect(current).toContainText('factorial(n = 2)');
+  await button('Back').click();
+  await expect(params).toHaveCount(5);
+  await expect(current).toContainText('factorial(n = 1)');
+  await button('Close dependencies').click();
   await stack.getByRole('button', { name: /factorial\(n = 4\)/ }).click();
   await expect(slider).toHaveValue('5');
   await expect(tree.getByRole('button')).toHaveCount(3);

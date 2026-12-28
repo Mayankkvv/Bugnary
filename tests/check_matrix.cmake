@@ -65,7 +65,9 @@ if(CASE STREQUAL "matrix_bounds")
     warning(7 16 "0 / 0" division_by_zero)
     warning(8 17 shift invalid_shift)
     warning(9 19 "2147483647 + 1" signed_overflow)
-    return()
+    # Only mode 0 is safe to run without instrumentation.
+    file(WRITE "${input}" "0\n")
+    set(expected "")
 endif()
 
 execute_process(COMMAND clang++ -std=c++17 "${source}" -o "${work}/original" COMMAND_ERROR_IS_FATAL ANY)
@@ -76,7 +78,9 @@ if(NOT status STREQUAL "0" OR NOT actual STREQUAL original OR NOT original STREQ
     message(FATAL_ERROR "Exit ${status}, expected '${expected}', original '${original}', traced '${actual}'")
 endif()
 
-if(CASE STREQUAL "matrix")
+if(CASE STREQUAL "matrix_bounds")
+    return()
+elseif(CASE STREQUAL "matrix")
     expect(2 2 rows)
     expect(2 3 columns)
     expect(4 1 reads 0 fromStep)

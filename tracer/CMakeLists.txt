@@ -66,7 +66,7 @@ foreach(mode identity exact overflow)
     add_test(NAME runtime-${mode} COMMAND runtime-tests ${mode})
 endforeach()
 
-foreach(sample factorial fibonacci functions base_case references depth vector_alias matrix_alias memo_base)
+foreach(sample basic factorial fibonacci functions base_case references depth vector_alias matrix_alias memo_base)
     add_test(NAME calls-${sample} COMMAND ${CMAKE_COMMAND}
         -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
         -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}

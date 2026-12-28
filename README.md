@@ -394,10 +394,42 @@ rewriter can instrument.
 
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
-| Program | One parameterless `main`, free functions, recursion, vector reference parameters, nested scopes, basic `cin` and `cout` | Other references, indirect calls, user classes including `Solution` in the rewriter |
-| Data | Local `int` and `bool`, fixed-size 1D and 2D `int` arrays, `vector<int>`, rectangular `vector<vector<int>>` | Variable-length C arrays, ragged initializer lists, higher dimensions, pointers, general strings, maps and sets |
-| Expressions | Integer arithmetic, two-argument integer `std::max`, simple assignments, scalar `+=` and `-=`, indexed compound assignments | Nested assignments, increments inside indices |
-| Control | `if/else`, `for`, `while`, `break`, `continue`, short-circuit checks | Missing loop conditions, declarations or assignments in conditions |
+| Program | One C++17 file with parameterless `main`, nested blocks, basic `cin` and `cout` | The LeetCode `Solution` wrapper, global and static storage, general preprocessor directives, arbitrary headers and library calls |
+| Integers | Local `int` and `const int`, checked arithmetic, comparisons, scalar `+=` and `-=`, two-argument integer `std::max` | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments, nested assignments, `std::min` and `std::sort` |
+| Characters and strings | Character literals and literal text in output | `char` variables, parameters and results, character buffers, `std::string` storage, input, indexing, mutation, concatenation and methods |
+| Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and Boolean references |
+| Arrays | Fixed-size 1D and 2D `int` arrays, indexed reads, writes and compound updates | Other element types, variable-length arrays, higher dimensions, array parameters, incrementing a cell or an index inside a subscript |
+| Vectors | Fixed-shape `vector<int>` and rectangular `vector<vector<int>>`, runtime sizes, initializer lists, indexed operations, mutable and const references including rows | Other element types, ragged rows, higher dimensions, copying and whole-vector assignment, temporary arguments, iterators and methods including `size`, `empty`, `at`, `push_back`, `pop_back`, `resize`, `clear`, `begin` and `end` |
+| Control | `if/else`, `while`, conventional `for` with a condition and optional scalar increment or decrement, `break`, `continue`, short-circuit checks | Range-based `for`, `do-while`, missing loop conditions, general loop updates such as `i += 2`, condition declarations and assignments, `if` initializers, `switch` and `?:` |
+| Functions | Direct calls, recursion up to 64 active user calls, named `int` and `bool` values, vector references, `int`, `bool` and `void` returns | Other parameter and result types, scalar references, vectors by value, indirect calls, lambdas, member functions, default arguments and variadic functions |
+
+Version 1 explicitly excludes user pointers, classes other than `Solution`,
+user templates, threads, file and network access, and map/set visualization.
+The rewriter also rejects map/set use even when no visualization is needed.
+Unsupported constructs are reported with their original source line. The
+first unsupported header can stop processing before the body is inspected.
+
+### Phase 4 acceptance checks
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Trace a buggy knapsack through its table | PASS | Chrome displayed all 18 cells of the 3 × 6 table. The final cell held 6 instead of 7. |
+| Distinguish recursive frames and identical names | PASS | At factorial step 15 the five parameters named `n` had values 5 through 1 in frames 2 through 6. Stepping from 17 to 18 removed frame 6. Back restored it. |
+| Explain a selected 2D cell | PASS | Clicking `dp[2][5]` returned 47 steps. The write at step 154 read `value[1]` from step 14 instead of `value[2]`. No missing links or truncation. |
+| Keep Phase 1 tests passing | PASS | The clean Docker CTest suite includes the original rewrite, runtime, control-flow and known-bug checks. |
+
+The browser checks are in `tests/e2e/knapsack.spec.js` and
+`tests/e2e/recursion.spec.js`. The latter also follows the final factorial
+answer back to the base return at step 17. Run `npm.cmd run test:e2e` to
+refresh the local screenshots in `build/phase4/`.
+
+CTest compares original and instrumented stdout and exit status on the
+defined inputs for 22 programs in `tests/samples` and 9 in `tests/bugs`.
+This includes the nested calls in `basic.cpp` and safe mode 0 of
+`matrix_bounds.cpp`. For unsafe inputs the tests check warnings and safe
+stops without executing the invalid original. The hand-instrumented
+`prefix_sum.cpp` has its own output and trace check. Parser and rejection
+fixtures are outside the output comparison.
 
 Warnings stop the checked program with status 3 and leave a partial trace.
 The warning's `line` refers to the original file. Its `value` is

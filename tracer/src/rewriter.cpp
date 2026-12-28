@@ -43,6 +43,10 @@ class Instrumenter {
 
     unsigned line(SourceLocation loc) const { return sm.getExpansionLineNumber(loc); }
 
+    std::string typeName(QualType type) const {
+        return type.getAsString(ctx.getPrintingPolicy());
+    }
+
     [[noreturn]] void reject(SourceLocation loc, std::string kind) const {
         throw std::runtime_error("unsupported: " + kind + " at line " + std::to_string(line(loc)));
     }
@@ -94,9 +98,11 @@ class Instrumenter {
     std::string invoke(const CallExpr *call, Reads &reads) {
         auto loc = call->getExprLoc();
         auto *fn = call->getDirectCallee();
+        if (fn && isa<CXXMemberCallExpr>(call))
+            reject(loc, "method " + fn->getNameAsString() + "()");
         if (!fn || fn->isMain() || !fn->hasBody() || !fn->getIdentifier() ||
             !sm.isWrittenInMainFile(fn->getLocation()) || fn->getNumParams() != call->getNumArgs())
-            reject(loc, "function call");
+            reject(loc, fn ? "function " + fn->getQualifiedNameAsString() + "()" : "indirect call");
         const auto id = std::to_string(++calls);
         const auto name = fn->getNameAsString();
         const auto object = "bugnaryCall" + id;
@@ -206,6 +212,7 @@ class Instrumenter {
             auto right = expression(op->getRHS(), reads);
             return checkedOp(loc, op->getOpcodeStr().str(), left, right);
         }
+        if (isa<ConditionalOperator>(e)) reject(loc, "conditional operator ?:");
         reject(loc, e->getStmtClassName());
     }
 
@@ -603,6 +610,8 @@ class Instrumenter {
 
     void increment(const UnaryOperator *op, const std::string &id = "") {
         if (!op->isIncrementDecrementOp()) reject(op->getExprLoc(), "unary statement");
+        if (subscript(op->getSubExpr()->IgnoreParenImpCasts()))
+            reject(op->getExprLoc(), op->isIncrementOp() ? "indexed ++" : "indexed --");
         auto *v = variable(op->getSubExpr());
         auto loc = op->getExprLoc();
         auto change = v->getNameAsString() + " = " +
@@ -669,6 +678,7 @@ class Instrumenter {
                 auto *v = dyn_cast<VarDecl>(decl);
 
                 if (v && v->getType()->isPointerType()) reject(v->getLocation(), "pointer");
+                if (v && v->isStaticLocal()) reject(v->getLocation(), "static local");
                 if (!v || !v->hasLocalStorage() || v->hasAttrs() || !v->getIdentifier() ||
                     v->getType().isVolatileQualified() ||
                     v->getName().starts_with("bugnary"))
@@ -692,7 +702,7 @@ class Instrumenter {
                         text += matrix(v);
                     } else if (ctx.hasSameType(arr->getElementType(), ctx.IntTy)) {
                         text += sequence(v);
-                    } else reject(v->getLocation(), "array element type");
+                    } else reject(v->getLocation(), "array element type " + typeName(arr->getElementType()));
                 } else if (v->getType()->isVariableArrayType()) {
                     reject(v->getLocation(), "variable-length array");
                 } else if (vectorMatrix(v->getType())) {
@@ -700,7 +710,7 @@ class Instrumenter {
                 } else if (vectorInt(v->getType())) {
                     text += sequence(v);
                 } else if (!scalarType(v->getType())) {
-                    reject(v->getLocation(), "declaration");
+                    reject(v->getLocation(), typeName(v->getType()) + " declaration");
                 } else if (v->hasInit()) {
                     Reads reads;
                     collect(v->getInit(), reads);
@@ -757,6 +767,12 @@ class Instrumenter {
             Reads reads;
             auto code = invoke(call, reads);
             if (editor.ReplaceText(call->getSourceRange(), code)) reject(loc, "call");
+        } else if (isa<CXXForRangeStmt>(stmt)) {
+            reject(loc, "range-based for");
+        } else if (isa<DoStmt>(stmt)) {
+            reject(loc, "do-while");
+        } else if (isa<SwitchStmt>(stmt)) {
+            reject(loc, "switch");
         } else if (!isa<NullStmt, BreakStmt, ContinueStmt>(stmt)) {
             reject(loc, stmt->getStmtClassName());
         }
@@ -773,12 +789,18 @@ public:
             if (decl->isImplicit() || !sm.isWrittenInMainFile(sm.getExpansionLoc(decl->getLocation()))) continue;
             if (auto *use = dyn_cast<UsingDirectiveDecl>(decl))
                 if (use->getNominatedNamespace()->isStdNamespace()) continue;
+            if (auto *record = dyn_cast<CXXRecordDecl>(decl))
+                reject(record->getLocation(), record->getKindName().str() + " " + record->getNameAsString());
+            if (auto *global = dyn_cast<VarDecl>(decl))
+                reject(global->getLocation(), "global " + typeName(global->getType()));
+            if (isa<TemplateDecl>(decl)) reject(decl->getLocation(), "template");
             auto *fn = dyn_cast<FunctionDecl>(decl);
             if (!fn || !fn->getIdentifier() || fn->hasAttrs() || fn->isVariadic() ||
                 fn->isConstexpr() || fn->getName().starts_with("bugnary"))
                 reject(decl->getLocation(), decl->getDeclKindName());
             auto result = fn->getReturnType();
-            if (!result->isVoidType() && !scalarType(result)) reject(fn->getLocation(), "return type");
+            if (!result->isVoidType() && !scalarType(result))
+                reject(fn->getLocation(), "return type " + typeName(result));
             for (auto *p : fn->parameters()) {
                 auto type = p->getType();
                 if (type->isReferenceType()) {
@@ -786,7 +808,9 @@ public:
                     if (!type->isLValueReferenceType() || base.isVolatileQualified() ||
                         (!vectorInt(base) && !vectorMatrix(base)))
                         reject(p->getLocation(), "reference parameter");
-                } else if (!scalarType(type)) reject(p->getLocation(), "function parameter");
+                } else if (!scalarType(type)) {
+                    reject(p->getLocation(), "function parameter " + typeName(p->getOriginalType()));
+                }
                 if (p->hasDefaultArg() || type.isVolatileQualified() ||
                     p->getName().starts_with("bugnary"))
                     reject(p->getLocation(), "function parameter");
@@ -886,7 +910,8 @@ int main(int argc, char **argv) {
         if (row.consume_front("#include")) {
             row = row.trim();
             if (row == "<algorithm>" || row == "<vector>" || row == "<iostream>" || row == "<bits/stdc++.h>") continue;
-            llvm::errs() << "unsupported: include at line " << number << "\n";
+            llvm::errs() << "unsupported: include " << row.split(' ').first.take_front(80)
+                         << " at line " << number << "\n";
             return 1;
         }
         if (row.contains('#') || row.contains("%:") || row.ends_with("\\")) {

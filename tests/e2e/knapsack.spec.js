@@ -22,6 +22,10 @@ test('explain the buggy knapsack cell and scroll a sparse table', async ({ page,
   await button('Run code').click();
   await expect(slider).toHaveValue('1', { timeout: 60000 });
   await button('Last').click();
+  const table = page.getByRole('table', { name: 'dp' });
+  await expect(table.getByRole('rowheader')).toHaveText(['0', '1', '2']);
+  await expect(table.getByRole('columnheader')).toHaveText(['r / c', '0', '1', '2', '3', '4', '5']);
+  await expect(table.getByRole('cell')).toHaveCount(18);
   const cell = button('Explain dp[2][5] at line 13, value 6');
   await expect(cell).toHaveAttribute('data-access', 'Read');
   await cell.click();
@@ -29,6 +33,7 @@ test('explain the buggy knapsack cell and scroll a sparse table', async ({ page,
   await expect(slice.getByRole('heading')).toHaveText('Dependencies for dp[2][5] at step 154');
   const rows = slice.getByRole('listitem');
   await expect(rows).toHaveCount(47);
+  await expect(slice.getByText(/truncated|missing dependencies/i)).toHaveCount(0);
   await expect(rows.filter({ hasText: 'value[1] = 3' }).locator('.data').filter({ hasText: 'Step 154' })).toHaveCount(1);
   await expect(rows.filter({ hasText: 'value[2] = 4' })).toHaveCount(0);
   await expect(rows.last()).toContainText('Step 154 Line 18 dp[2][5] = 6');
