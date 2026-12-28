@@ -84,6 +84,15 @@ foreach(sample arrays variable_state index_call bounds_read bounds_write uniniti
     )
 endforeach()
 
+foreach(sample matrix matrix_input matrix_bounds knapsack knapsack_bug)
+    add_test(NAME rewrite-${sample} COMMAND ${CMAKE_COMMAND}
+        -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
+        -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}
+        -DCASE=${sample}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_matrix.cmake"
+    )
+endforeach()
+
 foreach(sample nested short_circuit zero_loop jumps check_once off_by_one condition_updates long_loop)
     add_test(NAME rewrite-${sample} COMMAND ${CMAKE_COMMAND}
         -DBUILD=${CMAKE_CURRENT_BINARY_DIR}

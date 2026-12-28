@@ -355,7 +355,7 @@ the same limits without depending on the tracer accepting unsupported APIs.
 They check kernel enforcement separately from language rejection. Docker
 isolation still relies on the host kernel and Docker daemon.
 
-## Phase 1 support
+## C++17 tracer support
 
 The command-line tracer rewrites a copy of one C++17 file and saves a JSONL
 trace. The function reader can inspect a wider range of programs than the
@@ -364,13 +364,13 @@ rewriter can instrument.
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
 | Program | One parameterless `main`, nested scopes, basic `cin` and `cout` | General calls, recursion, user classes including `Solution` in the rewriter |
-| Data | Local `int`, fixed-size 1D `int` arrays, `vector<int>` | 2D arrays, nested indices, pointers, general strings, maps and sets |
-| Expressions | Integer arithmetic, simple assignments, scalar `+=` and `-=`, element `+=` | Nested assignments, increments inside indices |
+| Data | Local `int`, fixed-size 1D and 2D `int` arrays, `vector<int>`, rectangular `vector<vector<int>>` | Variable-length C arrays, ragged initializer lists, higher dimensions, pointers, general strings, maps and sets |
+| Expressions | Integer arithmetic, two-argument integer `std::max`, simple assignments, scalar `+=` and `-=`, indexed compound assignments | Nested assignments, increments inside indices |
 | Control | `if/else`, `for`, `while`, `break`, `continue`, short-circuit checks | Missing loop conditions, declarations or assignments in conditions |
 
 Warnings stop the checked program with status 3 and leave a partial trace.
 The warning's `line` refers to the original file. Its `value` is
-`out_of_bounds`, `uninitialized_read`, `signed_overflow` or `division_by_zero`.
+`out_of_bounds`, `uninitialized_read`, `signed_overflow`, `invalid_shift` or `division_by_zero`.
 The arithmetic checks cover supported integer operations, including remainder
 by zero and the signed minimum divided by -1. They do not validate arbitrary C++.
 
@@ -467,7 +467,7 @@ identifies its storage by frame, declaration ID and optional element index.
 Sequence kind and size are stored on the first element write or the
 `declare` event. Each event refers to the original source line.
 
-Use plain includes for `<iostream>`, `<vector>` or `<bits/stdc++.h>`.
+Use plain includes for `<iostream>`, `<vector>`, `<algorithm>` or `<bits/stdc++.h>`.
 Preprocessing is restricted. Local names beginning with `bugnary` are reserved.
 Use defined arithmetic for output comparisons. A checked arithmetic error
 stops execution before the invalid operation.
@@ -486,13 +486,47 @@ index once, so the two uses of `i` in the copy produce two dependencies.
 Use local fixed-size `int` arrays or `std::vector<int>` with integer indices.
 The rewriter supports initializer lists and vector size/fill constructors.
 An index may call a parameterless helper defined before main that optionally
-prints a marker and returns an integer literal. General function calls,
-nested subscripts and `a[i++]` are rejected with a source line.
+prints a marker and returns an integer literal. Indices may read other
+elements. General function calls and `a[i++]` are rejected with a source line.
 
 Before an invalid access, the runtime saves a warning with the original line
 and element name. Its value is `out_of_bounds` or `uninitialized_read`.
 Both stop execution with status 3. The runner reports the output directory
 so you can inspect the partial trace.
+
+## Trace 2D tables and 0/1 knapsack
+
+This step covers the tracer only. Inspect the JSONL trace for 2D programs.
+The web variable panel still supports scalars and 1D sequences.
+
+Use fixed C++17 bounds for local arrays, for example `int dp[4][6] = {};`.
+For input-dependent sizes use
+`vector<vector<int>> dp(n + 1, vector<int>(capacity + 1, 0));`.
+Rectangular initializer lists also work. Resizing rows, assigning entire
+rows, non-int indices and increments inside subscripts are unsupported.
+
+A matrix declaration records `kind`, `rows` and `columns`. Each initialized
+cell gets a write in row-major order. A bare array declaration reads no
+uninitialized storage. The cell identity includes the frame, declaration,
+row and column. Targets such as `dp[2][5]` and their dependencies carry
+zero-based `row` and `column` fields. The tracer checks the row before
+evaluating the column and evaluates each supported index once. A bounds
+warning identifies the failing `axis` and stops before the invalid access.
+
+Run these from the repository root in PowerShell after building the images.
+
+```powershell
+./tracer/run.ps1 -Source tests/samples/knapsack.cpp -Stdin '2 5 2 3 3 4'
+./tracer/run.ps1 -Source tests/bugs/knapsack.cpp -Stdin '2 5 2 3 3 4'
+node --test tests/check_knapsack.mjs
+```
+
+The first pair is the number of items and the capacity. The next pairs
+are weight and value. The correct result is 7. The buggy recurrence on
+line 18 credits the first item twice and returns 6. The test follows the
+final write of `dp[2][5]` through the existing slice service. It verifies
+that the wrong sum uses `dp[1][2] = 3` and `value[1] = 3` instead of
+`value[2] = 4`. CTest compares both instrumented outputs with the originals.
 
 ## Trace conditions and loops
 

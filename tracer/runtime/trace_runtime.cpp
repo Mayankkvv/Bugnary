@@ -9,7 +9,9 @@ namespace trace {
 namespace json = llvm::json;
 
 std::string Ref::label() const {
-    return index ? name + "[" + std::to_string(*index) + "]" : name;
+    auto result = index ? name + "[" + std::to_string(*index) + "]" : name;
+    if (column) result += "[" + std::to_string(*column) + "]";
+    return result;
 }
 
 Runtime::Runtime(const std::string &path) {
@@ -104,7 +106,8 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
             {"ref", read.ref.label()}, {"frame", read.ref.frame}, {"declaration", read.ref.declaration},
             {"fromStep", read.from ? json::Value(read.from) : json::Value(nullptr)}
         };
-        if (read.ref.index) operand["index"] = *read.ref.index;
+        if (read.ref.index) operand[read.ref.column ? "row" : "index"] = *read.ref.index;
+        if (read.ref.column) operand["column"] = *read.ref.column;
         dependencies.emplace_back(std::move(operand));
     }
 
@@ -118,9 +121,13 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
     };
     if (identity && identity->declaration) {
         event["declaration"] = identity->declaration;
-        if (identity->index) event["index"] = *identity->index;
+        if (identity->index) event[identity->column || identity->rowOnly ? "row" : "index"] = *identity->index;
+        if (std::string_view(type) == "warning" && (identity->rowOnly || identity->column))
+            event["axis"] = identity->rowOnly ? "row" : "column";
+        if (identity->column) event["column"] = *identity->column;
         if (identity->size) {
-            event["size"] = *identity->size;
+            event[identity->columns ? "rows" : "size"] = *identity->size;
+            if (identity->columns) event["columns"] = *identity->columns;
             event["kind"] = identity->vector ? "vector" : "array";
         }
     }

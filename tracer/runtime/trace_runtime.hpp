@@ -25,11 +25,14 @@ struct Ref {
     unsigned declaration;
     std::string name;
     std::optional<int> index = std::nullopt;
+    std::optional<int> column = std::nullopt;
     // Only the first event of a sequence carries its shape.
     std::optional<std::size_t> size = std::nullopt;
     bool vector = false;
+    std::optional<std::size_t> columns = std::nullopt;
+    bool rowOnly = false;
 
-    auto key() const { return std::make_tuple(frame, declaration, index); }
+    auto key() const { return std::make_tuple(frame, declaration, index, column); }
     std::string label() const;
 };
 
@@ -121,9 +124,52 @@ public:
         }
     }
 
+    struct CellInit {
+        unsigned row, column, line;
+        std::initializer_list<Ref> reads;
+    };
+
+    template<class Matrix>
+    void matrix(unsigned line, Ref ref, const Matrix &items, bool initialized,
+                std::size_t emptyWidth, std::initializer_list<Ref> fill,
+                std::initializer_list<CellInit> cells) {
+        resetSequence(ref);
+        Ref shape = ref;
+        shape.vector = !std::is_array_v<Matrix>;
+        shape.size = std::size(items);
+        shape.columns = *shape.size ? std::size(items[0]) : emptyWidth;
+        declare(line, shape);
+        if (!initialized) return;
+        initializedSequences.emplace(ref.frame, ref.declaration);
+        // Clang supplies explicit initializers in row-major order. Remaining
+        // entries are the actual C++ zero-fill or vector constructor values.
+        auto cell = cells.begin();
+        for (std::size_t r = 0; r < std::size(items) && !overflow; ++r) {
+            ref.index = static_cast<int>(r);
+            for (std::size_t c = 0; c < std::size(items[r]) && !overflow; ++c) {
+                ref.column = static_cast<int>(c);
+                if (cell != cells.end() && cell->row == r && cell->column == c) {
+                    write(cell->line, ref, items[r][c], cell->reads);
+                    ++cell;
+                } else {
+                    write(line, ref, items[r][c], fill);
+                }
+            }
+        }
+    }
+
+    template<class Matrix>
+    auto &row(Matrix &items, int index, Ref ref, unsigned line) {
+        ref.index = index;
+        ref.rowOnly = true;
+        if (index < 0 || static_cast<std::size_t>(index) >= std::size(items))
+            stop(line, ref, "out_of_bounds");
+        return items[index];
+    }
+
     template<class Sequence>
     int &slot(Sequence &items, int index, Ref ref, unsigned line, bool needsValue) {
-        ref.index = index;
+        if (!ref.column) ref.index = index;
         if (index < 0 || static_cast<std::size_t>(index) >= std::size(items))
             stop(line, ref, "out_of_bounds");
         if (needsValue && !lastWrite.count(ref.key()) &&
@@ -133,7 +179,7 @@ public:
     }
 
     int recordRead(int value, int index, Ref ref, unsigned line) {
-        ref.index = index;
+        if (!ref.column) ref.index = index;
         emit(line, ref.frame, ref.label(), value, {dependency(ref)}, 0, "read", &ref);
         return value;
     }
@@ -156,6 +202,27 @@ public:
         template<class T> void operator-=(T rhs) {
             destination = log.arithmetic<'-'>(line, previous, rhs);
         }
+        template<class T> void operator*=(T rhs) {
+            destination = log.arithmetic<'*'>(line, previous, rhs);
+        }
+        template<class T> void operator/=(T rhs) {
+            destination = log.arithmetic<'/'>(line, previous, rhs);
+        }
+        template<class T> void operator%=(T rhs) {
+            destination = log.arithmetic<'%'>(line, previous, rhs);
+        }
+        template<class T> void operator&=(T rhs) { destination = previous & rhs; }
+        template<class T> void operator|=(T rhs) { destination = previous | rhs; }
+        template<class T> void operator^=(T rhs) { destination = previous ^ rhs; }
+        template<class T> void shift(T rhs, bool left) {
+            if (rhs < 0 || rhs >= std::numeric_limits<unsigned>::digits ||
+                (left && (previous < 0 || static_cast<unsigned>(previous) >
+                    (std::numeric_limits<unsigned>::max() >> rhs))))
+                log.stop(line, {1, 0, "shift"}, "invalid_shift");
+            destination = left ? previous << rhs : previous >> rhs;
+        }
+        template<class T> void operator<<=(T rhs) { shift(rhs, true); }
+        template<class T> void operator>>=(T rhs) { shift(rhs, false); }
     };
 
     Update update(int &item, Ref ref, unsigned line) {
