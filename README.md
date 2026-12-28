@@ -496,8 +496,16 @@ so you can inspect the partial trace.
 
 ## Trace 2D tables and 0/1 knapsack
 
-This step covers the tracer only. Inspect the JSONL trace for 2D programs.
-The web variable panel still supports scalars and 1D sequences.
+In the web player, submit `tests/bugs/knapsack.cpp` with the contents of
+`tests/samples/knapsack.in`. Choose **Last** and select `dp[2][5]` in
+**Variables**. Its value is 6. The slice links the write on line 18 to
+`value[1]` instead of the second item's value. The correct program produces 7.
+
+Rows and columns start at zero. Step forward or back to see the table after
+each event. Blue marks reads, green marks writes and a split cell means both.
+`?` means no value has been recorded yet. Selecting a cell explains its latest
+write through that step. Scroll inside large tables to keep both headers visible.
+`npm run test:e2e` saves the browser check locally in `build/phase4/knapsack.png`.
 
 Use fixed C++17 bounds for local arrays, for example `int dp[4][6] = {};`.
 For input-dependent sizes use

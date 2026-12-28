@@ -5,7 +5,8 @@ export function Value({ variable, index, inspect }) {
   const read = variable.reads.has(index);
   const written = variable.writes.has(index);
   const label = read && written ? 'Read and written' : read ? 'Read' : written ? 'Written' : undefined;
-  const target = variable.name + (index == null ? '' : '[' + index + ']');
+  const suffix = variable.rows != null ? index : index == null ? '' : '[' + index + ']';
+  const target = variable.name + suffix;
   const step = variable.lastWrites.get(index);
   return <button type="button" className="cell-value" data-access={label} title={label}
     aria-label={'Explain ' + target + ' at line ' + variable.line + ', value ' + (variable.values.get(index) ?? '?')}

@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import Timeline from './components/Timeline.jsx';
 import VariablePanel from './components/VariablePanel.jsx';
 
 afterEach(cleanup);
 
-function Viewer({ events }) {
+function Viewer({ events, inspect }) {
   const [index, select] = useState(0);
   return <>
-    <VariablePanel events={events} index={index} />
+    <VariablePanel events={events} index={index} inspect={inspect} />
     <Timeline events={events} index={index} select={select} />
   </>;
 }
@@ -20,6 +20,50 @@ const panel = () => within(screen.getByRole('region', { name: 'Variables' }));
 const click = name => fireEvent.click(screen.getByRole('button', { name }));
 const cell = label => panel().getByLabelText(label).querySelector('.cell-value');
 const scalar = () => panel().getByText('x').parentElement.querySelector('.cell-value');
+
+const matrix = { ...a, size: undefined, rows: 2, columns: 3, step: 1 };
+const write = { type: 'write', frame: 1, declaration: 2, row: 1, column: 2, target: 'a[1][2]', line: 4 };
+
+test.each(['vector', 'array'])('%s cells replay values, access and slice roots in both directions', kind => {
+  const inspect = vi.fn();
+  render(<Viewer inspect={inspect} events={[
+    { ...matrix, kind },
+    { ...write, step: 2, value: 0 },
+    { ...write, step: 3, row: 0, target: 'a[0][2]', value: 4, reads: [{ fromStep: 2 }] },
+    { ...write, step: 4, value: 4, reads: [{ ...write, fromStep: 2 }, { ...write, row: 0, fromStep: 3 }] },
+    { ...matrix, step: 5, kind, columns: 1 },
+  ]} />);
+  const target = 'a[1][2]';
+  const select = value => click('Explain ' + target + ' at line 3, value ' + value);
+  expect(panel().getAllByRole('rowheader').map(el => el.textContent)).toEqual(['0', '1']);
+  expect(panel().getAllByRole('columnheader').slice(1).map(el => el.textContent)).toEqual(['0', '1', '2']);
+  select('?');
+  expect(inspect).toHaveBeenLastCalledWith({ target, step: undefined });
+  click('Next');
+  click('Next');
+  expect(panel().getByTitle('Read').firstChild.textContent).toBe('0');
+  expect(panel().getByTitle('Written').firstChild.textContent).toBe('4');
+  click('Next');
+  expect(panel().getByTitle('Read and written')).toBeTruthy();
+  select(4);
+  expect(inspect).toHaveBeenLastCalledWith({ target, step: 4 });
+  click('Next');
+  expect(panel().getAllByText('?')).toHaveLength(2);
+  click('Back');
+  click('Back');
+  select(0);
+  expect(inspect).toHaveBeenLastCalledWith({ target, step: 2 });
+  click('First');
+  expect(panel().getAllByText('?')).toHaveLength(6);
+});
+
+test('large matrices mount a bounded window and empty matrices have no cells', () => {
+  render(<Viewer events={[{ ...matrix, rows: 1000, columns: 1000 }, { ...matrix, rows: 0, step: 2 }]} />);
+  expect(panel().getAllByRole('cell').length).toBeLessThan(150);
+  click('Next');
+  expect(panel().getByText('Empty')).toBeTruthy();
+  expect(panel().queryByRole('cell')).toBeNull();
+});
 const values = () => panel().getAllByText('x').map(node =>
   node.parentElement.querySelector('.cell-value').firstChild.textContent);
 

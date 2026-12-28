@@ -4,6 +4,10 @@ function identity(ref) {
   return ref.frame + ':' + ref.declaration;
 }
 
+export function cellKey({ row, column, index }) {
+  return row == null ? index : '[' + row + '][' + column + ']';
+}
+
 export function variableState(events, index) {
   const variables = new Map();
   let incomplete = false;
@@ -17,30 +21,35 @@ export function variableState(events, index) {
     }
     // A loop may execute the same declaration again, with a different size.
     if (e.type === 'declare' || e.size != null || !variables.has(key)) {
-      if (e.index != null && e.size == null) {
+      if ((e.index != null && e.size == null) ||
+          ((e.row != null || e.rows != null) && (e.rows == null || e.columns == null))) {
         incomplete = true;
         continue;
       }
       variables.set(key, {
         key, name: e.target.split('[')[0], line: e.line, size: e.size, kind: e.kind,
+        rows: e.rows, columns: e.columns,
         values: new Map(), lastWrites: new Map(), reads: new Set(), writes: new Set(),
       });
     }
     const variable = variables.get(key);
     if (e.type === 'write') {
-      variable.values.set(e.index, e.value);
-      variable.lastWrites.set(e.index, e.step);
-      if (i === index) variable.writes.add(e.index);
+      const cell = cellKey(e);
+      variable.values.set(cell, e.value);
+      variable.lastWrites.set(cell, e.step);
+      if (i === index) variable.writes.add(cell);
     }
   }
 
   const current = events[index];
   for (const read of current.reads ?? []) {
     const source = identity(read) ? read : events[read.fromStep - 1];
-    variables.get(identity(source))?.reads.add(source.index);
+    variables.get(identity(source))?.reads.add(cellKey(source));
   }
   if (current.type === 'read' || (current.type === 'warning' && current.value === 'uninitialized_read')) {
-    variables.get(identity(current))?.reads.add(current.index);
+    variables.get(identity(current))?.reads.add(cellKey(current));
   }
-  return { variables: [...variables.values()], incomplete };
+  // Keep tables visible above the scalar loop counters and input arrays.
+  const ordered = [...variables.values()].sort((a, b) => Number(b.rows != null) - Number(a.rows != null));
+  return { variables: ordered, incomplete };
 }

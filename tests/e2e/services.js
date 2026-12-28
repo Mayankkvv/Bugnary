@@ -9,7 +9,8 @@ import { createSessionQueue } from '../../apps/api/src/queues/sessions.js';
 import { User } from '../../apps/api/src/models/User.js';
 
 export const test = base.extend({
-  site: async ({}, use) => {
+  sliceDepth: [4, { option: true }],
+  site: async ({ sliceDepth }, use) => {
     const name = 'bugnary_e2e_' + randomUUID().replaceAll('-', '');
     const env = { ...process.env };
     let producer, api, worker, vite;
@@ -25,7 +26,7 @@ export const test = base.extend({
       ]);
 
       // Keep the off-by-one slice complete and force a short cutoff on the long chain.
-      process.env.SLICE_MAX_DEPTH = '4';
+      process.env.SLICE_MAX_DEPTH = String(sliceDepth);
       process.env.SLICE_MAX_SIZE = '256';
       api = createApiServer(randomBytes(32), producer);
       await api.ready;

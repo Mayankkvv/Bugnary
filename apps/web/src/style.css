@@ -93,6 +93,13 @@ textarea { resize: vertical; padding: 18px 20px; outline: none; flex: 1; min-hei
 .variable-name :last-child { margin-left: auto }
 .cell-value { background: white; border: 1px solid var(--line); text-align: center; min-width: 40px; font: 600 15px Consolas, monospace; overflow-wrap: anywhere }
 .cells { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px }
+.matrix { margin-top: 10px; max-height: 198px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: white }
+.matrix [role=table] { position: relative; min-width: 100%; font: 600 12px Consolas, monospace; color: #46645d }
+.matrix [role=row] { position: absolute; width: 100%; height: var(--stride) }
+.matrix [role=row]:first-child { position: sticky; top: 0; z-index: 2; background: #edf4f1 }
+.matrix [role=row]>div { position: absolute; top: 0; display: grid; place-items: center; width: var(--cell-width); height: 100% }
+.matrix [role=row]>div:first-child { position: sticky; left: 0; z-index: 1; width: var(--gutter); background: #edf4f1 }
+.matrix .cell-value { width: calc(100% - 6px); padding: 4px 2px; color: #102e2c }
 .cells>div { display: grid; gap: 4px; text-align: center }
 .array-pages { margin-top: 10px; justify-content: flex-end }
 .variables [data-access="Read"] { color: #184f94; background: #e3efff; border: 1px solid #91b6e7 }
