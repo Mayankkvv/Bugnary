@@ -209,6 +209,34 @@ Use **Edit submission** to change the draft and **Back to trace** to return
 to the same event in the original submitted code. Submitting another job
 replaces that trace. Reloading the page clears the current submission view.
 
+### Following function calls
+
+Submit [factorial.cpp](tests/samples/factorial.cpp) with empty input and
+move to step 14. **Call stack** lists the active frames, newest first.
+The highlighted frame is `factorial(n = 1)`. Each row shows the live
+parameter values and source line. A waiting caller shows the line where
+it invoked its child. The frame remains on the stack through its return
+and leaves at `frame_exit`.
+
+**Recursion tree** uses D3 to lay out SVG nodes. Each node shows the
+original arguments and, once reached, the return value (including
+`false`, `0` or `void`). The number identifies the invocation. Select
+a node or stack row to jump to its call step. Select `main` to go to the
+first event. Rewinding removes later calls and hides future results.
+Try [fibonacci.cpp](tests/samples/fibonacci.cpp) at step 80 to see the
+second branch start after the first branch returns 5.
+
+Scroll the tree in either direction. It shows up to 120 nodes including
+`main`, keeping the active path and then the earliest calls that fit.
+A notice reports the number hidden. This display limit does not remove
+trace events or affect slicing.
+
+An open call at the end of a partial trace is marked **Unfinished**.
+When a timeout removes the container before a trace can be collected,
+the player reports that no call trace is available. Programs without
+user calls show a short message. Older traces without argument metadata
+show `?`. Rebuild the sandbox image and resubmit to see arguments.
+
 ### Inspecting variables
 
 The Variables panel shows the state immediately after the selected event.
@@ -300,7 +328,9 @@ The second program produces 521 events. The test hides the middle chunk
 from the API, verifies the error, restores the chunk and retries. It checks
 all four keyboard controls and full visibility of the selected line. A
 test-only depth limit of four links triggers the truncation notice.
-Screenshots stay in the ignored `build/phase3/` directory. Each run replaces
+The recursion test runs both samples through the same services and checks
+frame navigation in both directions. Screenshots stay in the ignored
+`build/phase3/` and `build/phase4/` directories. Each run replaces
 the previous images. Run this check separately from `npm.cmd test`.
 
 ## Standalone Docker sandbox
@@ -485,7 +515,9 @@ variadic functions are rejected with a source line.
 
 `main` is root frame 1. Its final values stay available for inspection.
 Each user call emits `call` at the call site with a fresh `frame` and the
-caller's `parentFrame`. Scalar parameter writes link to the corresponding argument
+caller's `parentFrame`. The `args` array captures parameter names and entry
+values, using labels such as `&memo` for vector references. Scalar parameter
+writes link to the corresponding argument
 sources. A `return` records the value and its reads before local cleanup.
 Void returns have a null value. The receiving write links directly to the
 return step, even after `frame_exit`. A guard such as `if (n == 0) return 1;`

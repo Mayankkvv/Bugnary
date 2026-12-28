@@ -85,6 +85,12 @@ public:
         }
     };
 
+    struct Argument {
+        const char *name;
+        unsigned declaration, line;
+        Value value;
+    };
+
     class Frame {
         Call &call;
         Runtime &log;
@@ -96,11 +102,10 @@ public:
         bool isVoid;
         void record(unsigned line, Value value, std::initializer_list<Ref> refs);
     public:
-        Frame(Call &call, unsigned endLine, bool isVoid);
+        Frame(Call &call, unsigned endLine, bool isVoid, std::initializer_list<Argument> args);
         Frame(const Frame &) = delete;
         ~Frame();
         [[noreturn]] void missing();
-        void parameter(unsigned index, unsigned line, const Ref &ref, Value value);
         template<class T>
         T finish(unsigned line, T value, std::initializer_list<Ref> refs) {
             record(line, value, refs);
@@ -326,7 +331,8 @@ private:
     std::vector<Dependency> dependencies(std::initializer_list<Ref> refs) const;
     Step emit(unsigned line, unsigned frame, const std::string &target,
               const Value &value, const std::vector<Dependency> &reads,
-              Step controlledBy, const char *type, const Ref *identity = nullptr);
+              Step controlledBy, const char *type, const Ref *identity = nullptr,
+              std::initializer_list<Argument> args = {});
     [[noreturn]] void stop(unsigned line, const Ref &ref, const char *warning);
 
     std::ofstream file;

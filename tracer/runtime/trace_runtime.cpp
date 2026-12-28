@@ -33,18 +33,24 @@ Runtime::Call::Call(Runtime &log, unsigned line, const char *name, unsigned coun
         log.stop(line, {log.current, 0, name}, "recursion_depth");
 }
 
-Runtime::Frame::Frame(Call &call, unsigned endLine, bool isVoid)
+Runtime::Frame::Frame(Call &call, unsigned endLine, bool isVoid, std::initializer_list<Argument> args)
     : call(call), log(call.log), endLine(endLine), parent(log.current),
       control(log.active), saved(std::move(log.operands)), isVoid(isVoid) {
     log.operands.clear();
     log.parents.push_back(parent);
     log.current = log.nextFrame++;
-    log.emit(call.line, log.current, call.name, nullptr, {}, control, "call");
-}
-
-void Runtime::Frame::parameter(unsigned index, unsigned line, const Ref &ref, Value value) {
-    auto step = log.emit(line, log.current, ref.name, value, call.inputs[index], 0, "write", &ref);
-    log.lastWrite[ref.key()] = step;
+    log.emit(call.line, log.current, call.name, nullptr, {}, control, "call", nullptr, args);
+    unsigned index = 0;
+    for (const auto &arg : args) {
+        // References already have storage in the caller.
+        if (arg.declaration) {
+            Ref ref{log.current, arg.declaration, arg.name};
+            auto step = log.emit(arg.line, log.current, ref.name, arg.value,
+                                 call.inputs[index], 0, "write", &ref);
+            log.lastWrite[ref.key()] = step;
+        }
+        ++index;
+    }
 }
 
 void Runtime::Frame::record(unsigned line, Value value, std::initializer_list<Ref> refs) {
@@ -155,7 +161,8 @@ void Runtime::stop(unsigned line, const Ref &ref, const char *warning) {
 
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
                    const Value &value, const std::vector<Dependency> &reads,
-                   Step controlledBy, const char *type, const Ref *identity) {
+                   Step controlledBy, const char *type, const Ref *identity,
+                   std::initializer_list<Argument> args) {
     if (count == eventLimit) {
         if (!overflow) {
             // Replace the final "}\n" only when a real event is dropped.
@@ -188,6 +195,16 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         {"controlledBy", controlledBy ? json::Value(controlledBy) : json::Value(nullptr)}
     };
     if (!parents.empty()) event["parentFrame"] = parents.back();
+    if (std::string_view(type) == "call") {
+        json::Array arguments;
+        for (const auto &arg : args) {
+            json::Object item{{"name", arg.name},
+                {"value", std::visit([](const auto &v) { return json::Value(v); }, arg.value)}};
+            if (arg.declaration) item["declaration"] = arg.declaration;
+            arguments.emplace_back(std::move(item));
+        }
+        event["args"] = std::move(arguments);
+    }
     // Execution belongs to this invocation. The declaration and all read
     // identities still refer to the original vector, even through aliases.
     if (!parents.empty() && identity && frame != current) {

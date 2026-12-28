@@ -6,6 +6,9 @@ import CodeViewer from './components/CodeViewer.jsx';
 import Timeline from './components/Timeline.jsx';
 import VariablePanel from './components/VariablePanel.jsx';
 import DependencySlice from './components/DependencySlice.jsx';
+import CallStack from './components/CallStack.jsx';
+import RecursionTree from './components/RecursionTree.jsx';
+import { callState } from './callState.js';
 
 const labels = {
   queued: 'Queued', compiling: 'Compiling', running: 'Running',
@@ -13,22 +16,34 @@ const labels = {
   timeout: 'Time limit exceeded', unsupported: 'Unsupported code', failed: 'Submission failed',
 };
 
+export function CallViews({ events, index, select }) {
+  const state = callState(events, index);
+  if (!state.count) return <p className="notice no-calls">
+    {events.some(e => e.type === 'call') ? 'No calls yet at this step.' : 'No function calls recorded.'}
+  </p>;
+  return <div className="call-views">
+    <CallStack state={state} select={select} />
+    <RecursionTree state={state} select={select} />
+  </div>;
+}
+
 function Result({ job, issue, retry, edit, index, select, token, expire }) {
   const [selection, inspect] = useState(null);
   if (active(job.status)) return <section className="panel progress" role="status">
     <LoaderCircle className="spin" /> {labels[job.status]}… {issue}
   </section>;
-  const runtimeError = job.status === 'runtime_error';
+  const runtimeError = job.status === 'runtime_error' || (job.status === 'timeout' && job.events?.length > 0);
   if (job.status !== 'done' && !runtimeError) return <section className="panel failure" role="alert">
     <h2><TriangleAlert />{labels[job.status] || 'Submission failed'}</h2>
     <pre>{job.error || 'Please check your code and try again.'}</pre>
+    {job.status === 'timeout' && <p>The run stopped before a call trace was available.</p>}
     <button onClick={edit}>Edit submission</button>
   </section>;
   const { events } = job;
   return <section className="panel">
     <div className="bar">
       {runtimeError ? <div className="runtime" role="alert">
-        <h2><TriangleAlert />Runtime error</h2><pre>{job.error}</pre>
+        <h2><TriangleAlert />{labels[job.status]}</h2><pre>{job.error}</pre>
       </div> : <h2><CheckCircle2 /> Done</h2>}
       {issue ? <span role="alert">{issue} <button onClick={retry}>Retry</button></span>
         : <span role="status">{!events ? 'Loading trace…'
@@ -43,6 +58,7 @@ function Result({ job, issue, retry, edit, index, select, token, expire }) {
     {selection && <DependencySlice key={selection.target + ':' + selection.step}
       selection={selection} events={events} sessionId={job.id} token={token} expire={expire}
       index={index} select={select} close={() => inspect(null)} />}
+    {events?.length > 0 && <CallViews events={events} index={index} select={select} />}
   </section>;
 }
 

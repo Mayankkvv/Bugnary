@@ -3,9 +3,15 @@ import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, TriangleAlert }
 
 function details(event) {
   const warning = event.warning ?? (event.type === 'warning' ? event.value : null);
+  let value = event.value ?? '?';
+  if (event.type === 'call' && event.args) {
+    value = '(' + event.args.map(arg => arg.name + ' = ' + arg.value).join(', ') + ')';
+  }
+  if (event.type === 'return' && event.value == null) value = 'void';
+  if (event.type === 'frame_exit' || event.type === 'scope_exit') value = null;
   return [
     ['Step', event.step], ['Type', event.type], ['Line', event.line],
-    ['Target', event.target], ['Value', event.value ?? '?'], ['Warning', warning],
+    ['Target', event.target], ['Value', value], ['Warning', warning],
   ];
 }
 

@@ -815,19 +815,24 @@ public:
             } else {
                 setup = "\n    auto &bugnaryLog = bugnaryCaller.log;\n    ::trace::Runtime::Frame "
                         "bugnaryFrame(bugnaryCaller, " + std::to_string(line(body->getRBracLoc())) +
-                        (result->isVoidType() ? ", true);" : ", false);");
+                        (result->isVoidType() ? ", true, {" : ", false, {");
                 for (auto *p : fn->parameters()) {
                     if (!p->getIdentifier()) reject(p->getLocation(), "unnamed parameter");
                     ids.emplace(p, ids.size() + 1);
                     initialized.insert(p);
+                    auto name = p->getNameAsString();
+                    auto value = name;
+                    unsigned declaration = ids.at(p);
                     if (p->getType()->isReferenceType()) {
                         sequences.insert(p);
                         if (vectorMatrix(p->getType()->getPointeeType())) matrices.insert(p);
-                        continue;
+                        declaration = 0;
+                        value = "\"&\" + " + ref(p) + ".label()";
                     }
-                    setup += "\n    bugnaryFrame.parameter(" + std::to_string(p->getFunctionScopeIndex()) + ", " +
-                        std::to_string(line(p->getLocation())) + ", " + ref(p) + ", " + p->getNameAsString() + ");";
+                    setup += "{\"" + name + "\", " + std::to_string(declaration) + ", " +
+                        std::to_string(line(p->getLocation())) + ", " + value + "},";
                 }
+                setup += "});";
             }
             statement(body);
             if (!fn->isMain() && !body->body_empty() && !alwaysReturns(body)) {
