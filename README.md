@@ -364,7 +364,7 @@ rewriter can instrument.
 
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
-| Program | One parameterless `main`, free functions, recursion, nested scopes, basic `cin` and `cout` | Reference parameters, indirect calls, user classes including `Solution` in the rewriter |
+| Program | One parameterless `main`, free functions, recursion, vector reference parameters, nested scopes, basic `cin` and `cout` | Other references, indirect calls, user classes including `Solution` in the rewriter |
 | Data | Local `int` and `bool`, fixed-size 1D and 2D `int` arrays, `vector<int>`, rectangular `vector<vector<int>>` | Variable-length C arrays, ragged initializer lists, higher dimensions, pointers, general strings, maps and sets |
 | Expressions | Integer arithmetic, two-argument integer `std::max`, simple assignments, scalar `+=` and `-=`, indexed compound assignments | Nested assignments, increments inside indices |
 | Control | `if/else`, `for`, `while`, `break`, `continue`, short-circuit checks | Missing loop conditions, declarations or assignments in conditions |
@@ -476,16 +476,16 @@ stops execution before the invalid operation.
 
 ## Trace free functions and recursion
 
-Use named `int` or `bool` parameters passed by value. Functions may return
+Use named `int` or `bool` parameters by value or pass supported vectors by reference. Functions may return
 `int`, `bool` or `void`. The rewriter keeps each argument in its original
 call position. C++17 leaves the order between arguments unspecified.
 Use the same Clang toolchain to compare the original and traced runs.
-References (including arrays and vectors), pointer parameters, default
-arguments and variadic functions are rejected with a source line.
+Array and scalar references, pointer parameters, default arguments and
+variadic functions are rejected with a source line.
 
 `main` is root frame 1. Its final values stay available for inspection.
 Each user call emits `call` at the call site with a fresh `frame` and the
-caller's `parentFrame`. Parameter writes link to the corresponding argument
+caller's `parentFrame`. Scalar parameter writes link to the corresponding argument
 sources. A `return` records the value and its reads before local cleanup.
 Void returns have a null value. The receiving write links directly to the
 return step, even after `frame_exit`. A guard such as `if (n == 0) return 1;`
@@ -507,6 +507,38 @@ The first two samples print 120 and 8. The faulty factorial prints 0 for
 2! instead of 2. Follow `answer` at step 17 through returns 15, 13 and 11.
 Step 11 returns 0 on line 3 because the check at step 10 found `n == 0`.
 The fix in a correct factorial would be to return 1 there.
+
+### Vector references and aliases
+
+Functions can take `vector<int>&`, `const vector<int>&`,
+`vector<vector<int>>&` and `const vector<vector<int>>&`. Pass a named
+vector, an existing vector reference or a row such as `board[i]`. The
+tracer supports indexed operations on fixed-size vectors. Temporaries,
+resizing and other reference parameter types are outside this subset.
+
+Passing a vector by reference creates no copy or parameter write. If
+two parameters refer to the same vector, both use the original name,
+declaration and coordinates. Each read captures its source write when
+the element is read. A later call can change that element without
+changing the earlier link.
+
+On an access through a reference, `frame` identifies the executing
+function and `ownerFrame` identifies the vector's storage. Replay uses
+`ownerFrame` when present and falls back to `frame` for local variables
+and older traces. Each `reads[].frame` identifies the source storage.
+The vector survives a helper's exit until its own scope or frame ends.
+
+```powershell
+./tracer/run.ps1 -Source tests/samples/vector_alias.cpp
+./tracer/run.ps1 -Source tests/samples/matrix_alias.cpp
+./tracer/run.ps1 -Source tests/bugs/memo_base.cpp
+node --test tests/check_references.mjs
+```
+
+The buggy Fibonacci sample prints `10 10` instead of `5 5`. Select
+`answer` at step 105. Its slice reaches the write to `memo[5]` at
+step 97 and the incorrect `memo[1] = 2` at step 37 on line 8. The latter
+write runs in frame 6 and belongs to the vector declared in frame 1.
 
 ## Trace one-dimensional arrays and vectors
 

@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -20,6 +21,7 @@ using Value = std::variant<std::int64_t, bool, std::string, std::nullptr_t>;
 
 // Frame IDs identify invocations. Declaration IDs identify source declarations.
 // Names are display labels only.
+struct Dependency;
 struct Ref {
     unsigned frame;
     unsigned declaration;
@@ -32,16 +34,28 @@ struct Ref {
     std::optional<std::size_t> columns = std::nullopt;
     bool rowOnly = false;
 
-    Step returnStep = 0;
+    Step sourceStep = 0;
+    std::shared_ptr<const std::vector<Dependency>> rowSources;
+    // A vector reference may already denote one row of its owning matrix.
+    Ref element(int i, std::optional<int> col = std::nullopt) const {
+        Ref result = *this;
+        if (index) result.column = i;
+        else {
+            result.index = i;
+            result.column = col;
+        }
+        return result;
+    }
     auto key() const { return std::make_tuple(frame, declaration, index, column); }
     std::string label() const;
 };
 
+struct Dependency {
+    Ref ref;
+    Step from;
+};
+
 class Runtime {
-    struct Dependency {
-        Ref ref;
-        Step from;
-    };
 public:
     unsigned frame() const { return current; }
     static constexpr unsigned depthLimit = 64;
@@ -53,8 +67,17 @@ public:
         unsigned line;
         std::string name;
         std::vector<std::vector<Dependency>> inputs;
+        std::map<unsigned, Ref> aliases;
         Ref result{};
         Call(Runtime &log, unsigned line, const char *name, unsigned count);
+        template<class T>
+        T &bind(unsigned index, T &items, Ref owner, std::initializer_list<Ref> selectors = {}) {
+            if (selectors.size())
+                owner.rowSources = std::make_shared<std::vector<Dependency>>(log.dependencies(selectors));
+            aliases.emplace(index, std::move(owner));
+            return items;
+        }
+        const Ref &alias(unsigned index) const { return aliases.at(index); }
         template<class T>
         T argument(unsigned index, T value, std::initializer_list<Ref> refs) {
             inputs[index] = log.dependencies(refs);
@@ -115,7 +138,7 @@ public:
     };
 
     int observe(int value, std::initializer_list<Ref> refs) {
-        for (const auto &ref : refs) if (ref.frame) operands.push_back(dependency(ref));
+        appendReads(operands, refs);
         return value;
     }
     int change(unsigned line, Ref ref, int &value, int delta, bool postfix);
@@ -223,8 +246,8 @@ public:
     }
 
     template<class Sequence>
-    int &slot(Sequence &items, int index, Ref ref, unsigned line, bool needsValue) {
-        if (!ref.column) ref.index = index;
+    auto &slot(Sequence &items, int index, Ref ref, unsigned line, bool needsValue) {
+        if (!ref.column) ref = ref.element(index);
         if (index < 0 || static_cast<std::size_t>(index) >= std::size(items))
             stop(line, ref, "out_of_bounds");
         if (needsValue && !lastWrite.count(ref.key()) &&
@@ -233,15 +256,19 @@ public:
         return items[index];
     }
 
-    int recordRead(int value, int index, Ref ref, unsigned line) {
-        if (!ref.column) ref.index = index;
-        emit(line, ref.frame, ref.label(), value, {dependency(ref)}, 0, "read", &ref);
+    int recordRead(int value, int index, Ref ref, unsigned line, Ref &saved) {
+        if (!ref.column) ref = ref.element(index);
+        // Another operand can call a function that overwrites this same cell.
+        auto source = dependency(ref);
+        saved = ref;
+        saved.sourceStep = source.from;
+        emit(line, ref.frame, ref.label(), value, dependencies({saved}), 0, "read", &ref);
         return value;
     }
 
     template<class Sequence>
-    int read(Sequence &items, int index, Ref ref, unsigned line) {
-        return recordRead(slot(items, index, ref, line, true), index, ref, line);
+    int read(Sequence &items, int index, Ref ref, unsigned line, Ref &saved) {
+        return recordRead(slot(items, index, ref, line, true), index, ref, line, saved);
     }
 
     // C++17 sequences the RHS before the LHS even for overloaded +=.
@@ -285,15 +312,17 @@ public:
     }
 
     template<class Sequence>
-    Update update(Sequence &items, int index, Ref ref, unsigned line) {
+    Update update(Sequence &items, int index, Ref ref, unsigned line, Ref &saved) {
         int &item = slot(items, index, ref, line, true);
-        return {*this, line, item, recordRead(item, index, ref, line)};
+        return {*this, line, item, recordRead(item, index, ref, line, saved)};
     }
 
 private:
     unsigned current = 1, nextFrame = 2;
     std::vector<unsigned> parents;
     Dependency dependency(const Ref &ref) const;
+    void appendReads(std::vector<Dependency> &result, std::initializer_list<Ref> refs,
+                     const Ref *destination = nullptr) const;
     std::vector<Dependency> dependencies(std::initializer_list<Ref> refs) const;
     Step emit(unsigned line, unsigned frame, const std::string &target,
               const Value &value, const std::vector<Dependency> &reads,

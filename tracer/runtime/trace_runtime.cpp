@@ -50,7 +50,7 @@ void Runtime::Frame::parameter(unsigned index, unsigned line, const Ref &ref, Va
 void Runtime::Frame::record(unsigned line, Value value, std::initializer_list<Ref> refs) {
     returned = true;
     call.result = {log.current, 0, call.name + "()"};
-    call.result.returnStep = log.emit(line, log.current, call.name, value,
+    call.result.sourceStep = log.emit(line, log.current, call.name, value,
                                       log.dependencies(refs), 0, "return");
 }
 
@@ -77,21 +77,37 @@ Runtime::Lifetime::~Lifetime() {
     log.emit(line, variable.frame, variable.name, nullptr, {}, 0, "scope_exit", &variable);
 }
 
-Runtime::Dependency Runtime::dependency(const Ref &ref) const {
-    if (ref.returnStep) return {ref, ref.returnStep};
+Dependency Runtime::dependency(const Ref &ref) const {
+    if (ref.sourceStep) return {ref, ref.sourceStep};
     auto it = lastWrite.find(ref.key());
     return {ref, it == lastWrite.end() ? 0 : it->second};
 }
 
-std::vector<Runtime::Dependency> Runtime::dependencies(std::initializer_list<Ref> refs) const {
+void Runtime::appendReads(std::vector<Dependency> &result, std::initializer_list<Ref> refs,
+                          const Ref *destination) const {
+    // A bound row depends on the expression that selected it. Include that
+    // expression on pure stores too, and only once on compound updates.
+    auto selectors = destination ? destination->rowSources : nullptr;
+    for (const auto &ref : refs) {
+        if (!ref.frame) continue;
+        result.push_back(dependency(ref));
+        if (ref.rowSources && ref.rowSources != selectors)
+            result.insert(result.end(), ref.rowSources->begin(), ref.rowSources->end());
+    }
+    if (selectors) result.insert(result.end(), selectors->begin(), selectors->end());
+}
+
+std::vector<Dependency> Runtime::dependencies(std::initializer_list<Ref> refs) const {
     std::vector<Dependency> result;
-    for (const auto &ref : refs) if (ref.frame) result.push_back(dependency(ref));
+    appendReads(result, refs);
     return result;
 }
 
 Step Runtime::write(unsigned line, const Ref &target, Value value,
                     std::initializer_list<Ref> reads, Step controlledBy) {
-    auto step = emit(line, target.frame, target.label(), value, dependencies(reads), controlledBy, "write", &target);
+    std::vector<Dependency> sources;
+    appendReads(sources, reads, &target);
+    auto step = emit(line, target.frame, target.label(), value, sources, controlledBy, "write", &target);
     // Keep initialization checks working even after the trace limit.
     lastWrite[target.key()] = step;
     return step;
@@ -172,6 +188,12 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         {"controlledBy", controlledBy ? json::Value(controlledBy) : json::Value(nullptr)}
     };
     if (!parents.empty()) event["parentFrame"] = parents.back();
+    // Execution belongs to this invocation. The declaration and all read
+    // identities still refer to the original vector, even through aliases.
+    if (!parents.empty() && identity && frame != current) {
+        event["ownerFrame"] = frame;
+        event["frame"] = current;
+    }
     if (identity && identity->declaration) {
         event["declaration"] = identity->declaration;
         if (identity->index) event[identity->column || identity->rowOnly ? "row" : "index"] = *identity->index;

@@ -1,7 +1,7 @@
 // Labels can be shadowed. Keep each frame and source declaration distinct.
 function identity(ref) {
   if (!Number.isInteger(ref?.frame) || !Number.isInteger(ref.declaration)) return null;
-  return ref.frame + ':' + ref.declaration;
+  return (ref.ownerFrame ?? ref.frame) + ':' + ref.declaration;
 }
 
 export function cellKey({ row, column, index }) {
@@ -37,7 +37,7 @@ export function variableState(events, index) {
         continue;
       }
       variables.set(key, {
-        key, frame: e.frame, name: e.target.split('[')[0], line: e.line, size: e.size, kind: e.kind,
+        key, frame: e.ownerFrame ?? e.frame, name: e.target.split('[')[0], line: e.line, size: e.size, kind: e.kind,
         rows: e.rows, columns: e.columns,
         values: new Map(), lastWrites: new Map(), reads: new Set(), writes: new Set(),
       });

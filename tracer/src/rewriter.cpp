@@ -37,6 +37,7 @@ class Instrumenter {
         return ctx.hasSameUnqualifiedType(type, ctx.IntTy) || type->isBooleanType();
     }
     unsigned indices = 0;
+    unsigned snapshots = 0;
     unsigned checks = 0;
     std::set<const VarDecl *> matrices;
 
@@ -67,6 +68,29 @@ class Instrumenter {
                ", " + std::to_string(line(loc)) + ")";
     }
 
+    std::string bindVector(const Expr *arg, const std::string &object, unsigned position) {
+        auto *e = arg->IgnoreParenImpCasts();
+        bool row = subscript(e);
+        auto *base = row ? part(e, 0) : e;
+        auto *decl = dyn_cast<DeclRefExpr>(base);
+        auto *v = decl ? dyn_cast<VarDecl>(decl->getDecl()) : nullptr;
+        if (!v || !sequences.count(v) || pendingSequences.count(v) ||
+            (row && !matrices.count(v)))
+            reject(arg->getExprLoc(), "vector reference argument");
+        auto bind = object + ".bind(" + std::to_string(position) + ", ";
+        if (!row) return bind + v->getNameAsString() + ", " + ref(v) + ")";
+
+        // A row is itself a vector. Check the subscript once and retain its
+        // coordinate when a helper indexes or forwards this reference.
+        Reads inputs;
+        auto index = indexCode(part(e, 1), inputs);
+        return "([&]() -> auto& { int bugnaryRowId = (" + index +
+               "); auto &bugnaryItems = bugnaryLog.row(" + v->getNameAsString() +
+               ", bugnaryRowId, " + ref(v) + ", " + std::to_string(line(e->getExprLoc())) +
+               "); return " + bind + "bugnaryItems, " + ref(v, "bugnaryRowId") + ", " +
+               arguments(inputs) + "); }())";
+    }
+
     std::string invoke(const CallExpr *call, Reads &reads) {
         auto loc = call->getExprLoc();
         auto *fn = call->getDirectCallee();
@@ -84,6 +108,10 @@ class Instrumenter {
         if (returns) code += "auto bugnaryAnswer = ";
         code += "::" + name + "(" + object;
         for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+            if (fn->getParamDecl(i)->getType()->isReferenceType()) {
+                code += ", " + bindVector(call->getArg(i), object, i);
+                continue;
+            }
             Reads inputs;
             auto arg = expression(call->getArg(i), inputs);
             code += ", ([&]{ auto bugnaryArg = (" + arg + "); return " + object +
@@ -193,6 +221,11 @@ class Instrumenter {
     }
 
     std::string ref(const VarDecl *v, std::string index = "", std::string column = "") {
+        if (auto *p = dyn_cast<ParmVarDecl>(v); p && p->getType()->isReferenceType()) {
+            auto owner = "bugnaryCaller.alias(" + std::to_string(p->getFunctionScopeIndex()) + ")";
+            if (index.empty()) return owner;
+            return owner + ".element(" + index + (column.empty() ? "" : ", " + column) + ")";
+        }
         return "{bugnaryLog.frame(), " + std::to_string(ids.at(v)) + ", \"" + v->getNameAsString() + "\"" +
                (index.empty() ? "" : ", " + index) + (column.empty() ? "" : ", " + column) + "}";
     }
@@ -243,8 +276,10 @@ class Instrumenter {
         if (!sequences.count(v) || matrix != bool(matrices.count(v))) reject(e->getExprLoc(), "subscript rank");
         if (pendingSequences.count(v)) reject(e->getExprLoc(), "same-declaration array access");
         const std::string method = update ? "update" : store ? "slot" : "read";
+        std::string snapshot;
+        if (!store || update) snapshot = "bugnaryRead" + std::to_string(++snapshots);
         const std::string tail = ", " + std::to_string(line(e->getExprLoc())) +
-                                 (store && !update ? ", false" : "") + ")";
+                                 (snapshot.empty() ? ", false" : ", " + snapshot) + ")";
         std::string saved = "bugnaryIndex" + std::to_string(++indices);
         std::string column, code;
         if (matrix) {
@@ -264,7 +299,7 @@ class Instrumenter {
         if (inputSlot) *inputSlot = code;
         else if (store && editor.ReplaceText(e->getSourceRange(), code))
             reject(e->getExprLoc(), "subscript rewrite");
-        if (!store || update) reads.push_back(ref(v, saved, column));
+        if (!snapshot.empty()) reads.push_back(snapshot);
         if (condition) {
             // Access first, then use the saved index. A skipped operand does neither.
             return "([&]{ int bugnaryValue = " + code +
@@ -635,7 +670,7 @@ class Instrumenter {
 
                 if (v && v->getType()->isPointerType()) reject(v->getLocation(), "pointer");
                 if (!v || !v->hasLocalStorage() || v->hasAttrs() || !v->getIdentifier() ||
-                    (v->getType().hasQualifiers() && (!scalarType(v->getType()) || v->getType().isVolatileQualified())) ||
+                    v->getType().isVolatileQualified() ||
                     v->getName().starts_with("bugnary"))
                     reject(decl->getLocation(), "declaration");
                 ids.emplace(v, ids.size() + 1);
@@ -745,8 +780,14 @@ public:
             auto result = fn->getReturnType();
             if (!result->isVoidType() && !scalarType(result)) reject(fn->getLocation(), "return type");
             for (auto *p : fn->parameters()) {
-                if (p->getType()->isReferenceType()) reject(p->getLocation(), "reference parameter");
-                if (!scalarType(p->getType()) || p->hasDefaultArg() || p->getType().isVolatileQualified() ||
+                auto type = p->getType();
+                if (type->isReferenceType()) {
+                    auto base = type->getPointeeType();
+                    if (!type->isLValueReferenceType() || base.isVolatileQualified() ||
+                        (!vectorInt(base) && !vectorMatrix(base)))
+                        reject(p->getLocation(), "reference parameter");
+                } else if (!scalarType(type)) reject(p->getLocation(), "function parameter");
+                if (p->hasDefaultArg() || type.isVolatileQualified() ||
                     p->getName().starts_with("bugnary"))
                     reject(p->getLocation(), "function parameter");
             }
@@ -765,7 +806,7 @@ public:
             if (!body) reject(fn->getLocation(), "function body");
             function = fn;
             hasInput = false;
-            indices = checks = calls = logical = 0;
+            indices = snapshots = checks = calls = logical = 0;
             stackBytes = 0;
             std::string setup;
             if (fn->isMain()) {
@@ -775,12 +816,16 @@ public:
                 setup = "\n    auto &bugnaryLog = bugnaryCaller.log;\n    ::trace::Runtime::Frame "
                         "bugnaryFrame(bugnaryCaller, " + std::to_string(line(body->getRBracLoc())) +
                         (result->isVoidType() ? ", true);" : ", false);");
-                unsigned i = 0;
                 for (auto *p : fn->parameters()) {
                     if (!p->getIdentifier()) reject(p->getLocation(), "unnamed parameter");
                     ids.emplace(p, ids.size() + 1);
                     initialized.insert(p);
-                    setup += "\n    bugnaryFrame.parameter(" + std::to_string(i++) + ", " +
+                    if (p->getType()->isReferenceType()) {
+                        sequences.insert(p);
+                        if (vectorMatrix(p->getType()->getPointeeType())) matrices.insert(p);
+                        continue;
+                    }
+                    setup += "\n    bugnaryFrame.parameter(" + std::to_string(p->getFunctionScopeIndex()) + ", " +
                         std::to_string(line(p->getLocation())) + ", " + ref(p) + ", " + p->getNameAsString() + ");";
                 }
             }
@@ -794,6 +839,8 @@ public:
                 setup += "\n    bool bugnaryTaken" + std::to_string(i) + " = false;";
             for (unsigned i = 1; i <= calls; ++i)
                 setup += "\n    ::trace::Ref bugnaryResult" + std::to_string(i) + "{};";
+            for (unsigned i = 1; i <= snapshots; ++i)
+                setup += "\n    ::trace::Ref bugnaryRead" + std::to_string(i) + "{};";
             for (unsigned i = 1; i <= indices; ++i)
                 setup += "\n    int bugnaryIndex" + std::to_string(i) + ";";
             for (unsigned i = 1; i <= checks; ++i)
