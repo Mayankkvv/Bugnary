@@ -42,7 +42,10 @@ export async function backwardSlice(getEvent, step, {
         continue;
       }
       const source = found.get(from) ?? await getEvent(from);
-      if (source?.type !== (kind === 'data' ? 'write' : 'branch')) {
+      const valid = kind === 'data'
+        ? source?.type === 'write' || source?.type === 'return'
+        : source?.type === 'branch';
+      if (!valid) {
         missing.push(edge);
         continue;
       }

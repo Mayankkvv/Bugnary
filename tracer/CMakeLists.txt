@@ -66,6 +66,15 @@ foreach(mode identity exact overflow)
     add_test(NAME runtime-${mode} COMMAND runtime-tests ${mode})
 endforeach()
 
+foreach(sample factorial fibonacci functions base_case references depth)
+    add_test(NAME calls-${sample} COMMAND ${CMAKE_COMMAND}
+        -DBUILD=${CMAKE_CURRENT_BINARY_DIR}
+        -DTRACER=${CMAKE_CURRENT_SOURCE_DIR}
+        -DCASE=${sample}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/check_functions_trace.cmake"
+    )
+endforeach()
+
 foreach(sample scalars shadow unsafe)
     add_test(NAME rewrite-${sample} COMMAND ${CMAKE_COMMAND}
         -DBUILD=${CMAKE_CURRENT_BINARY_DIR}

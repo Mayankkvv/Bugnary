@@ -219,15 +219,16 @@ zero, including an implicit C++ zero initializer, appears as `0` once recorded.
 
 The label beside each name shows the first recorded line and the
 `frame:declaration` pair. Each pair has independent storage, including when
-names match. The trace has no scope-exit events, so a variable's last value
-remains visible after its block ends. Repeating an uninitialized declaration
+names match. A `scope_exit` removes a block or loop variable. A `frame_exit`
+removes the remaining locals and parameters of one invocation. Stepping
+back over either event restores those values. Repeating an uninitialized declaration
 resets it to unknown. Arrays and vectors show zero-based indices, 12 per
 page. The panel opens at an accessed index and links to other accessed pages.
 For truncated traces the panel only reconstructs state up to the last event.
 
 Try [the variable sample](tests/samples/variable_state.cpp) with empty input.
-At step 14 the two variables named `x` hold 2 and 9. The update reads and
-writes `a[1]`, changing it from 2 to 4.
+At step 12 the two variables named `x` hold 2 and 9. At step 13 the inner
+`x` disappears. Step 15 reads and writes `a[1]`, changing it from 2 to 4.
 
 If upgrading from an older tracer, rebuild the runtime from the repository
 root and submit again. Old traces lack the identity and size metadata.
@@ -244,7 +245,7 @@ a message. The dependency list stays on the selected write while you click
 individual rows to move the timeline. Click a different value to change the
 selection. Arrows point from a cause to a later step that used it.
 
-- **data** follows a recorded read back to its source write.
+- **data** follows a recorded read back to its source write or return.
 - **condition** follows the branch that controlled an event. The branch's
   own reads and any enclosing conditions are included.
 
@@ -363,14 +364,15 @@ rewriter can instrument.
 
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
-| Program | One parameterless `main`, nested scopes, basic `cin` and `cout` | General calls, recursion, user classes including `Solution` in the rewriter |
-| Data | Local `int`, fixed-size 1D and 2D `int` arrays, `vector<int>`, rectangular `vector<vector<int>>` | Variable-length C arrays, ragged initializer lists, higher dimensions, pointers, general strings, maps and sets |
+| Program | One parameterless `main`, free functions, recursion, nested scopes, basic `cin` and `cout` | Reference parameters, indirect calls, user classes including `Solution` in the rewriter |
+| Data | Local `int` and `bool`, fixed-size 1D and 2D `int` arrays, `vector<int>`, rectangular `vector<vector<int>>` | Variable-length C arrays, ragged initializer lists, higher dimensions, pointers, general strings, maps and sets |
 | Expressions | Integer arithmetic, two-argument integer `std::max`, simple assignments, scalar `+=` and `-=`, indexed compound assignments | Nested assignments, increments inside indices |
 | Control | `if/else`, `for`, `while`, `break`, `continue`, short-circuit checks | Missing loop conditions, declarations or assignments in conditions |
 
 Warnings stop the checked program with status 3 and leave a partial trace.
 The warning's `line` refers to the original file. Its `value` is
-`out_of_bounds`, `uninitialized_read`, `signed_overflow`, `invalid_shift` or `division_by_zero`.
+`out_of_bounds`, `uninitialized_read`, `signed_overflow`, `invalid_shift`,
+`division_by_zero`, `recursion_depth` or `missing_return`.
 The arithmetic checks cover supported integer operations, including remainder
 by zero and the signed minimum divided by -1. They do not validate arbitrary C++.
 
@@ -457,8 +459,8 @@ The sample prints `9`. The command displays the directory containing
 `rewritten.cpp` and `trace.jsonl` under `build/<job>/out/`. The input is saved
 locally in the same job folder. Omit `-Stdin` for programs without input.
 
-The rewriter accepts a single parameterless `main`, nested blocks, ordinary
-local `int` declarations, simple assignments and side-effect-free integer
+The rewriter accepts a single parameterless `main`, free functions, nested blocks,
+local `int` and `bool` declarations, simple assignments and checked integer
 arithmetic. It supports basic `std::cin` and `std::cout` chains. Use valid
 integer input. Failed extraction stops the run to avoid logging an unset
 value. Uninitialized declarations and empty vectors emit a `declare` event
@@ -471,6 +473,40 @@ Use plain includes for `<iostream>`, `<vector>`, `<algorithm>` or `<bits/stdc++.
 Preprocessing is restricted. Local names beginning with `bugnary` are reserved.
 Use defined arithmetic for output comparisons. A checked arithmetic error
 stops execution before the invalid operation.
+
+## Trace free functions and recursion
+
+Use named `int` or `bool` parameters passed by value. Functions may return
+`int`, `bool` or `void`. The rewriter keeps each argument in its original
+call position. C++17 leaves the order between arguments unspecified.
+Use the same Clang toolchain to compare the original and traced runs.
+References (including arrays and vectors), pointer parameters, default
+arguments and variadic functions are rejected with a source line.
+
+`main` is root frame 1. Its final values stay available for inspection.
+Each user call emits `call` at the call site with a fresh `frame` and the
+caller's `parentFrame`. Parameter writes link to the corresponding argument
+sources. A `return` records the value and its reads before local cleanup.
+Void returns have a null value. The receiving write links directly to the
+return step, even after `frame_exit`. A guard such as `if (n == 0) return 1;`
+controls both the early return and the path that continues past the guard.
+
+The tracer stops before entering a 65th simultaneous user call. A
+`recursion_depth` warning points to the call site. The rewriter also limits
+declared local storage in each non-main function to 16 KiB. This counts
+the vector object itself, excluding its heap allocation.
+
+```powershell
+./tracer/run.ps1 -Source tests/samples/factorial.cpp
+./tracer/run.ps1 -Source tests/samples/fibonacci.cpp
+./tracer/run.ps1 -Source tests/bugs/base_case.cpp
+node --test tests/check_recursion.mjs
+```
+
+The first two samples print 120 and 8. The faulty factorial prints 0 for
+2! instead of 2. Follow `answer` at step 17 through returns 15, 13 and 11.
+Step 11 returns 0 on line 3 because the check at step 10 found `n == 0`.
+The fix in a correct factorial would be to return 1 there.
 
 ## Trace one-dimensional arrays and vectors
 
@@ -485,9 +521,8 @@ index once, so the two uses of `i` in the copy produce two dependencies.
 
 Use local fixed-size `int` arrays or `std::vector<int>` with integer indices.
 The rewriter supports initializer lists and vector size/fill constructors.
-An index may call a parameterless helper defined before main that optionally
-prints a marker and returns an integer literal. Indices may read other
-elements. General function calls and `a[i++]` are rejected with a source line.
+An index may call a supported integer function or read another element.
+The rewriter rejects `a[i++]` with a source line.
 
 Before an invalid access, the runtime saves a warning with the original line
 and element name. Its value is `out_of_bounds` or `uninitialized_read`.

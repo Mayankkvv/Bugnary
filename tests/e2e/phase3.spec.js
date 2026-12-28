@@ -31,7 +31,7 @@ test('Bugnary Phase 3 in a single laptop browser', async ({ page, site }) => {
   await capture('submission');
   await button('Run code').click();
   await expect(slider).toHaveValue('1', { timeout: 60000 });
-  await expect(slider).toHaveAttribute('max', '9');
+  await expect(slider).toHaveAttribute('max', '10');
   await expect(button('Explain a[0] at line 3, value 2')).toBeVisible();
   await expect(button('Explain a[1] at line 3, value ?')).toBeVisible();
   await button('Next').click();
@@ -42,6 +42,7 @@ test('Bugnary Phase 3 in a single laptop browser', async ({ page, site }) => {
   await expect(button('Explain a[1] at line 3, value ?')).toBeVisible();
   await slider.focus();
   await page.keyboard.press('End');
+  await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   await expect(slider).toHaveValue('7');

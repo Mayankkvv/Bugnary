@@ -26,14 +26,66 @@ Runtime::Runtime(const std::string &path) {
     file.open(path, std::ios::binary | std::ios::trunc);
 }
 
+Runtime::Call::Call(Runtime &log, unsigned line, const char *name, unsigned count)
+    : log(log), line(line), name(name), inputs(count) {
+    // Check before allocating another user function's native stack frame.
+    if (log.parents.size() >= depthLimit)
+        log.stop(line, {log.current, 0, name}, "recursion_depth");
+}
+
+Runtime::Frame::Frame(Call &call, unsigned endLine, bool isVoid)
+    : call(call), log(call.log), endLine(endLine), parent(log.current),
+      control(log.active), saved(std::move(log.operands)), isVoid(isVoid) {
+    log.operands.clear();
+    log.parents.push_back(parent);
+    log.current = log.nextFrame++;
+    log.emit(call.line, log.current, call.name, nullptr, {}, control, "call");
+}
+
+void Runtime::Frame::parameter(unsigned index, unsigned line, const Ref &ref, Value value) {
+    auto step = log.emit(line, log.current, ref.name, value, call.inputs[index], 0, "write", &ref);
+    log.lastWrite[ref.key()] = step;
+}
+
+void Runtime::Frame::record(unsigned line, Value value, std::initializer_list<Ref> refs) {
+    returned = true;
+    call.result = {log.current, 0, call.name + "()"};
+    call.result.returnStep = log.emit(line, log.current, call.name, value,
+                                      log.dependencies(refs), 0, "return");
+}
+
+void Runtime::Frame::missing() {
+    log.stop(endLine, {log.current, 0, call.name}, "missing_return");
+}
+
+Runtime::Frame::~Frame() {
+    if (!returned && isVoid) finish(endLine);
+    if (!returned) missing();
+    log.emit(endLine, log.current, call.name, nullptr, {}, control, "frame_exit");
+    auto first = log.lastWrite.lower_bound(Ref{log.current, 0, ""}.key());
+    log.lastWrite.erase(first, log.lastWrite.end());
+    auto start = log.initializedSequences.lower_bound({log.current, 0});
+    log.initializedSequences.erase(start, log.initializedSequences.end());
+    log.current = parent;
+    log.parents.pop_back();
+    log.active = control;
+    log.operands = std::move(saved);
+}
+
+Runtime::Lifetime::~Lifetime() {
+    log.resetSequence(variable);
+    log.emit(line, variable.frame, variable.name, nullptr, {}, 0, "scope_exit", &variable);
+}
+
 Runtime::Dependency Runtime::dependency(const Ref &ref) const {
+    if (ref.returnStep) return {ref, ref.returnStep};
     auto it = lastWrite.find(ref.key());
     return {ref, it == lastWrite.end() ? 0 : it->second};
 }
 
 std::vector<Runtime::Dependency> Runtime::dependencies(std::initializer_list<Ref> refs) const {
     std::vector<Dependency> result;
-    for (const auto &ref : refs) result.push_back(dependency(ref));
+    for (const auto &ref : refs) if (ref.frame) result.push_back(dependency(ref));
     return result;
 }
 
@@ -61,7 +113,7 @@ int Runtime::change(unsigned line, Ref ref, int &value, int delta, bool postfix)
 }
 
 bool Runtime::check(unsigned line, const std::string &condition, Step &step, bool result) {
-    step = emit(line, 1, condition, result, operands, active, "branch");
+    step = emit(line, current, condition, result, operands, active, "branch");
     operands.clear();
     return result;
 }
@@ -119,6 +171,7 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         {"reads", std::move(dependencies)},
         {"controlledBy", controlledBy ? json::Value(controlledBy) : json::Value(nullptr)}
     };
+    if (!parents.empty()) event["parentFrame"] = parents.back();
     if (identity && identity->declaration) {
         event["declaration"] = identity->declaration;
         if (identity->index) event[identity->column || identity->rowOnly ? "row" : "index"] = *identity->index;

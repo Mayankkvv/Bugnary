@@ -16,7 +16,7 @@
 
 namespace trace {
 using Step = unsigned;
-using Value = std::variant<std::int64_t, bool, std::string>;
+using Value = std::variant<std::int64_t, bool, std::string, std::nullptr_t>;
 
 // Frame IDs identify invocations. Declaration IDs identify source declarations.
 // Names are display labels only.
@@ -32,12 +32,67 @@ struct Ref {
     std::optional<std::size_t> columns = std::nullopt;
     bool rowOnly = false;
 
+    Step returnStep = 0;
     auto key() const { return std::make_tuple(frame, declaration, index, column); }
     std::string label() const;
 };
 
 class Runtime {
+    struct Dependency {
+        Ref ref;
+        Step from;
+    };
 public:
+    unsigned frame() const { return current; }
+    static constexpr unsigned depthLimit = 64;
+
+    // Arguments stay in their native call positions. Capture each operand's
+    // provenance before entering the callee, including results of nested calls.
+    struct Call {
+        Runtime &log;
+        unsigned line;
+        std::string name;
+        std::vector<std::vector<Dependency>> inputs;
+        Ref result{};
+        Call(Runtime &log, unsigned line, const char *name, unsigned count);
+        template<class T>
+        T argument(unsigned index, T value, std::initializer_list<Ref> refs) {
+            inputs[index] = log.dependencies(refs);
+            return value;
+        }
+    };
+
+    class Frame {
+        Call &call;
+        Runtime &log;
+        unsigned endLine;
+        unsigned parent;
+        Step control;
+        std::vector<Dependency> saved;
+        bool returned = false;
+        bool isVoid;
+        void record(unsigned line, Value value, std::initializer_list<Ref> refs);
+    public:
+        Frame(Call &call, unsigned endLine, bool isVoid);
+        Frame(const Frame &) = delete;
+        ~Frame();
+        [[noreturn]] void missing();
+        void parameter(unsigned index, unsigned line, const Ref &ref, Value value);
+        template<class T>
+        T finish(unsigned line, T value, std::initializer_list<Ref> refs) {
+            record(line, value, refs);
+            return value;
+        }
+        void finish(unsigned line) { record(line, nullptr, {}); }
+    };
+
+    struct Lifetime {
+        Runtime &log;
+        unsigned line;
+        Ref variable;
+        ~Lifetime();
+    };
+
     static constexpr Step limit = 20000;
     explicit Runtime(const std::string &path);
 
@@ -60,14 +115,14 @@ public:
     };
 
     int observe(int value, std::initializer_list<Ref> refs) {
-        for (const auto &ref : refs) operands.push_back(dependency(ref));
+        for (const auto &ref : refs) if (ref.frame) operands.push_back(dependency(ref));
         return value;
     }
     int change(unsigned line, Ref ref, int &value, int delta, bool postfix);
     bool check(unsigned line, const std::string &condition, Step &step, bool result);
     void resetSequence(const Ref &ref);
     void declare(unsigned line, const Ref &ref);
-    int checked(const int &value, const Ref &ref, unsigned line) {
+    template<class T> T checked(const T &value, const Ref &ref, unsigned line) {
         if (!lastWrite.count(ref.key())) stop(line, ref, "uninitialized_read");
         return value;
     }
@@ -79,7 +134,7 @@ public:
         using T = decltype(left + right);
         T a = left, b = right, result{};
         auto fail = [&](const char *reason) {
-            stop(line, {1, 0, std::to_string(a) + " " + Op + " " + std::to_string(b)}, reason);
+            stop(line, {current, 0, std::to_string(a) + " " + Op + " " + std::to_string(b)}, reason);
         };
         if constexpr (Op == '/' || Op == '%') {
             if (!b) fail("division_by_zero");
@@ -218,7 +273,7 @@ public:
             if (rhs < 0 || rhs >= std::numeric_limits<unsigned>::digits ||
                 (left && (previous < 0 || static_cast<unsigned>(previous) >
                     (std::numeric_limits<unsigned>::max() >> rhs))))
-                log.stop(line, {1, 0, "shift"}, "invalid_shift");
+                log.stop(line, {log.frame(), 0, "shift"}, "invalid_shift");
             destination = left ? previous << rhs : previous >> rhs;
         }
         template<class T> void operator<<=(T rhs) { shift(rhs, true); }
@@ -236,10 +291,8 @@ public:
     }
 
 private:
-    struct Dependency {
-        Ref ref;
-        Step from;
-    };
+    unsigned current = 1, nextFrame = 2;
+    std::vector<unsigned> parents;
     Dependency dependency(const Ref &ref) const;
     std::vector<Dependency> dependencies(std::initializer_list<Ref> refs) const;
     Step emit(unsigned line, unsigned frame, const std::string &target,

@@ -67,6 +67,24 @@ test('large matrices mount a bounded window and empty matrices have no cells', (
 const values = () => panel().getAllByText('x').map(node =>
   node.parentElement.querySelector('.cell-value').firstChild.textContent);
 
+test('scope and frame exits remove only expired variables and rewind restores them', () => {
+  render(<Viewer events={[
+    { ...x, step: 1, value: 1 },
+    { ...x, step: 2, frame: 2, value: 2 },
+    { ...x, step: 3, frame: 2, declaration: 3, value: 3 },
+    { ...x, step: 4, frame: 2, declaration: 3, type: 'scope_exit' },
+    { step: 5, frame: 2, type: 'frame_exit' },
+  ]} />);
+  click('Last');
+  expect(values()).toEqual(['1']);
+  click('Back');
+  expect(values()).toEqual(['1', '2']);
+  click('Back');
+  expect(values()).toEqual(['1', '2', '3']);
+  click('Next');
+  expect(values()).toEqual(['1', '2']);
+});
+
 test('shadowed names and separate frames retain independent values in both directions', () => {
   render(<Viewer events={[
     { ...x, step: 1, value: 4 },

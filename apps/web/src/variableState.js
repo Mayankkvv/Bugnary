@@ -13,6 +13,16 @@ export function variableState(events, index) {
   let incomplete = false;
   for (let i = 0; i <= index; i++) {
     const e = events[i];
+    if (e.type === 'scope_exit') {
+      variables.delete(identity(e));
+      continue;
+    }
+    if (e.type === 'frame_exit') {
+      for (const [key, variable] of variables) {
+        if (variable.frame === e.frame) variables.delete(key);
+      }
+      continue;
+    }
     if (e.type !== 'write' && e.type !== 'declare') continue;
     const key = identity(e);
     if (!key) {
@@ -27,7 +37,7 @@ export function variableState(events, index) {
         continue;
       }
       variables.set(key, {
-        key, name: e.target.split('[')[0], line: e.line, size: e.size, kind: e.kind,
+        key, frame: e.frame, name: e.target.split('[')[0], line: e.line, size: e.size, kind: e.kind,
         rows: e.rows, columns: e.columns,
         values: new Map(), lastWrites: new Map(), reads: new Set(), writes: new Set(),
       });

@@ -1,5 +1,6 @@
 #include "rewriter.hpp"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/TypeLoc.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/Frontend/ASTUnit.h"
 #include "clang/Lex/Lexer.h"
@@ -28,7 +29,13 @@ class Instrumenter {
     using Reads = std::vector<std::string>;
     std::set<const VarDecl *> sequences;
     std::set<const VarDecl *> pendingSequences;
-    std::set<const FunctionDecl *> helpers;
+    const FunctionDecl *function = nullptr;
+    unsigned calls = 0;
+    unsigned logical = 0;
+    uint64_t stackBytes = 0;
+    bool scalarType(QualType type) const {
+        return ctx.hasSameUnqualifiedType(type, ctx.IntTy) || type->isBooleanType();
+    }
     unsigned indices = 0;
     unsigned checks = 0;
     std::set<const VarDecl *> matrices;
@@ -60,6 +67,60 @@ class Instrumenter {
                ", " + std::to_string(line(loc)) + ")";
     }
 
+    std::string invoke(const CallExpr *call, Reads &reads) {
+        auto loc = call->getExprLoc();
+        auto *fn = call->getDirectCallee();
+        if (!fn || fn->isMain() || !fn->hasBody() || !fn->getIdentifier() ||
+            !sm.isWrittenInMainFile(fn->getLocation()) || fn->getNumParams() != call->getNumArgs())
+            reject(loc, "function call");
+        const auto id = std::to_string(++calls);
+        const auto name = fn->getNameAsString();
+        const auto object = "bugnaryCall" + id;
+        const auto result = "bugnaryResult" + id;
+        std::string code = "([&]{ ::trace::Runtime::Call " + object + "(bugnaryLog, " +
+            std::to_string(line(loc)) + ", \"" + name + "\", " +
+            std::to_string(call->getNumArgs()) + "); ";
+        bool returns = !fn->getReturnType()->isVoidType();
+        if (returns) code += "auto bugnaryAnswer = ";
+        code += "::" + name + "(" + object;
+        for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+            Reads inputs;
+            auto arg = expression(call->getArg(i), inputs);
+            code += ", ([&]{ auto bugnaryArg = (" + arg + "); return " + object +
+                    ".argument(" + std::to_string(i) + ", bugnaryArg, " + arguments(inputs) + "); }())";
+        }
+        code += "); ";
+        if (returns) {
+            reads.push_back(result);
+            code += result + " = " + object + ".result; return bugnaryAnswer; ";
+        }
+        return code + "}())";
+    }
+
+    void returnStatement(const ReturnStmt *ret) {
+        auto *value = ret->getRetValue();
+        Reads reads;
+        if (function->isMain()) {
+            if (value) collect(value, reads);
+            return;
+        }
+        auto loc = ret->getBeginLoc();
+        auto number = std::to_string(line(loc));
+        std::string code;
+        if (function->getReturnType()->isVoidType()) {
+            if (value) code = expression(value, reads) + "; ";
+            code = "{ " + code + "return bugnaryFrame.finish(" + number + "); }";
+        } else {
+            if (!value) reject(loc, "missing return value");
+            auto arg = expression(value, reads);
+            std::string type = function->getReturnType()->isBooleanType() ? "bool" : "int";
+            code = "return ([&]{ " + type + " bugnaryValue = (" + arg +
+                   "); return bugnaryFrame.finish(" + number + ", bugnaryValue, " +
+                   arguments(reads) + "); }())";
+        }
+        if (editor.ReplaceText(ret->getSourceRange(), code)) reject(loc, "return");
+    }
+
     // Generate the entire expression once. Replacing nested operators separately
     // would overlap edits and could evaluate a checked array read twice.
     std::string expression(const Expr *expr, Reads &reads) {
@@ -77,21 +138,40 @@ class Instrumenter {
                 auto right = expression(call->getArg(1), reads);
                 return "::std::max<int>(" + left + ", " + right + ")";
             }
-            reject(loc, "function call");
+            return invoke(call, reads);
         }
-        if (isa<IntegerLiteral, CharacterLiteral>(e)) return source(e);
+        if (isa<IntegerLiteral, CharacterLiteral, CXXBoolLiteralExpr>(e)) return source(e);
         if (isa<DeclRefExpr>(e)) {
             auto *v = variable(e);
             reads.push_back(ref(v));
             return scalar(v, loc);
         }
         if (auto *u = dyn_cast<UnaryOperator>(e)) {
+            if (u->getOpcode() == UO_LNot) return "(!(" + expression(u->getSubExpr(), reads) + "))";
             if (u->getOpcode() != UO_Plus && u->getOpcode() != UO_Minus)
                 reject(loc, "unary " + u->getOpcodeStr(u->getOpcode()).str());
             auto arg = expression(u->getSubExpr(), reads);
             return u->getOpcode() == UO_Minus ? checkedOp(loc, "-", "0", arg) : "(+(" + arg + "))";
         }
         if (auto *op = dyn_cast<BinaryOperator>(e)) {
+            if (op->isLogicalOp()) {
+                // A skipped argument may include a call or an uncomputed index.
+                // Do not even construct its references on the skipped path.
+                auto flag = "bugnaryTaken" + std::to_string(++logical);
+                auto left = expression(op->getLHS(), reads);
+                Reads rightReads;
+                auto right = expression(op->getRHS(), rightReads);
+                for (const auto &r : rightReads)
+                    reads.push_back("(" + flag + " ? ::trace::Ref" +
+                        (r.front() == '{' ? r : "(" + r + ")") + " : ::trace::Ref{})");
+                return "(" + flag + " = false, (" + left + ") " + op->getOpcodeStr().str() +
+                       " (" + flag + " = true, (" + right + ")))";
+            }
+            if (op->isComparisonOp()) {
+                auto left = expression(op->getLHS(), reads);
+                auto right = expression(op->getRHS(), reads);
+                return "(" + left + " " + op->getOpcodeStr().str() + " " + right + ")";
+            }
             if (!op->isAdditiveOp() && !op->isMultiplicativeOp())
                 reject(loc, "operator " + op->getOpcodeStr().str());
             auto left = expression(op->getLHS(), reads);
@@ -113,7 +193,7 @@ class Instrumenter {
     }
 
     std::string ref(const VarDecl *v, std::string index = "", std::string column = "") {
-        return "{1, " + std::to_string(ids.at(v)) + ", \"" + v->getNameAsString() + "\"" +
+        return "{bugnaryLog.frame(), " + std::to_string(ids.at(v)) + ", \"" + v->getNameAsString() + "\"" +
                (index.empty() ? "" : ", " + index) + (column.empty() ? "" : ", " + column) + "}";
     }
 
@@ -150,8 +230,6 @@ class Instrumenter {
         if (!ctx.hasSameUnqualifiedType(idx->getType(), ctx.IntTy) ||
             idx->getBeginLoc().isMacroID() || idx->getEndLoc().isMacroID())
             reject(idx->getExprLoc(), "non-int or macro index");
-        if (auto *call = dyn_cast<CallExpr>(idx))
-            if (helpers.count(call->getDirectCallee()) && !call->getNumArgs()) return source(idx);
         return expression(idx, reads);
     }
 
@@ -413,9 +491,6 @@ class Instrumenter {
         if (isa<IntegerLiteral, CharacterLiteral, CXXBoolLiteralExpr>(e)) return source(e);
         Reads reads;
         if (subscript(e)) return access(e, reads, false, false, true);
-        if (auto *call = dyn_cast<CallExpr>(e))
-            if (helpers.count(call->getDirectCallee()) && !call->getNumArgs())
-                return source(e);
         if (isa<DeclRefExpr, CallExpr>(e)) {
             auto code = expression(e, reads);
             return "([&]{ int bugnaryValue = " + code +
@@ -462,7 +537,16 @@ class Instrumenter {
         after(endToken(body), "\n    }");
     }
 
-    void selection(const IfStmt *s) {
+    static bool alwaysReturns(const Stmt *s) {
+        if (!s) return false;
+        if (auto *block = dyn_cast<CompoundStmt>(s))
+            return !block->body_empty() && alwaysReturns(block->body_back());
+        if (auto *branch = dyn_cast<IfStmt>(s))
+            return alwaysReturns(branch->getThen()) && alwaysReturns(branch->getElse());
+        return isa<ReturnStmt>(s);
+    }
+
+    void selection(const IfStmt *s, bool inBlock = false) {
         if (s->getInit() || s->getConditionVariable() || s->isConstexpr())
             reject(s->getIfLoc(), "if initializer or constexpr");
         auto id = check(s->getCond(), s->getIfLoc());
@@ -471,6 +555,11 @@ class Instrumenter {
         auto yes = initialized;
         initialized = before;
         if (s->getElse()) controlled(s->getElse(), s->getElseLoc(), id);
+        // After a guard clause only the non-returning arm can reach the
+        // remaining statements. Keep that condition active until block exit.
+        if (inBlock && alwaysReturns(s->getThen()) != alwaysReturns(s->getElse()))
+            after(endToken(s), " ::trace::Runtime::Scope bugnaryAfter" + id +
+                  "(bugnaryLog, " + id + "); ");
         // Only variables initialized along both paths are safe after the if.
         for (auto it = initialized.begin(); it != initialized.end();)
             if (!yes.count(*it)) it = initialized.erase(it);
@@ -517,12 +606,15 @@ class Instrumenter {
         if (s->getInit()) after(endToken(s), "\n    }");
     }
 
-    void statement(const Stmt *stmt) {
+    void statement(const Stmt *stmt, bool outer = false) {
         if (auto *clean = dyn_cast<ExprWithCleanups>(stmt)) return statement(clean->getSubExpr());
         auto loc = stmt->getBeginLoc();
         if (loc.isMacroID() || stmt->getEndLoc().isMacroID()) reject(loc, "macro");
         if (auto *block = dyn_cast<CompoundStmt>(stmt)) {
-            for (auto *child : block->body()) statement(child);
+            for (auto *child : block->body()) {
+                if (auto *branch = dyn_cast<IfStmt>(child)) selection(branch, true);
+                else statement(child, block == function->getBody());
+            }
         } else if (auto *s = dyn_cast<IfStmt>(stmt)) {
             selection(s);
         } else if (auto *s = dyn_cast<ForStmt>(stmt)) {
@@ -537,15 +629,27 @@ class Instrumenter {
             increment(op);
         } else if (auto *ds = dyn_cast<DeclStmt>(stmt)) {
             std::string text;
+            const VarDecl *previous = nullptr;
             for (auto *decl : ds->decls()) {
                 auto *v = dyn_cast<VarDecl>(decl);
 
                 if (v && v->getType()->isPointerType()) reject(v->getLocation(), "pointer");
                 if (!v || !v->hasLocalStorage() || v->hasAttrs() || !v->getIdentifier() ||
-                    (v->getType().hasQualifiers() && !ctx.hasSameType(v->getType(), ctx.IntTy.withConst())) ||
+                    (v->getType().hasQualifiers() && (!scalarType(v->getType()) || v->getType().isVolatileQualified())) ||
                     v->getName().starts_with("bugnary"))
                     reject(decl->getLocation(), "declaration");
                 ids.emplace(v, ids.size() + 1);
+                // In "int n = 2, x = f(n)" publish n before f captures it.
+                if (previous && scalarType(previous->getType()) && scalarType(v->getType())) {
+                    auto comma = Lexer::findNextToken(previous->getEndLoc(), sm, ctx.getLangOpts());
+                    std::string type = v->getType().isConstQualified() ? "const " : "";
+                    type += v->getType()->isBooleanType() ? "bool " : "int ";
+                    if (!comma || !comma->is(tok::comma) ||
+                        editor.ReplaceText(comma->getLocation(), 1, ";" + text + "\n    " + type))
+                        reject(v->getLocation(), "multiple declaration");
+                    text.clear();
+                }
+                previous = v;
                 if (auto *arr = ctx.getAsConstantArrayType(v->getType())) {
                     if (auto *row = ctx.getAsConstantArrayType(arr->getElementType())) {
                         if (!ctx.hasSameType(row->getElementType(), ctx.IntTy))
@@ -560,7 +664,7 @@ class Instrumenter {
                     text += matrix(v);
                 } else if (vectorInt(v->getType())) {
                     text += sequence(v);
-                } else if (!ctx.hasSameUnqualifiedType(v->getType(), ctx.IntTy)) {
+                } else if (!scalarType(v->getType())) {
                     reject(v->getLocation(), "declaration");
                 } else if (v->hasInit()) {
                     Reads reads;
@@ -570,6 +674,13 @@ class Instrumenter {
                     text += "\n    bugnaryLog.declare(" + std::to_string(line(v->getLocation())) +
                             ", " + ref(v) + ");";
                 }
+                if (!function->isMain()) {
+                    stackBytes += ctx.getTypeSizeInChars(v->getType()).getQuantity();
+                    if (stackBytes > 16384) reject(v->getLocation(), "function local storage");
+                }
+                if (!outer)
+                    text += "\n    ::trace::Runtime::Lifetime bugnaryLife" + std::to_string(ids.at(v)) +
+                            "{bugnaryLog, " + std::to_string(line(v->getLocation())) + ", " + ref(v) + "};";
                 if (sequences.count(v)) pendingSequences.insert(v);
             }
             append(stmt, text);
@@ -588,6 +699,7 @@ class Instrumenter {
             Reads reads;
             collect(op->getRHS(), reads);
             if (op->getOpcode() != BO_Assign) {
+                if (v->getType()->isBooleanType()) reject(loc, "bool compound assignment");
                 reads.push_back(ref(v));
                 auto update = "bugnaryLog.update(" + v->getNameAsString() + ", " + ref(v) +
                               ", " + std::to_string(line(op->getExprLoc())) + ")";
@@ -605,8 +717,11 @@ class Instrumenter {
                     reject(loc, "input rewrite");
             }
         } else if (auto *ret = dyn_cast<ReturnStmt>(stmt)) {
+            returnStatement(ret);
+        } else if (auto *call = dyn_cast<CallExpr>(stmt)) {
             Reads reads;
-            if (ret->getRetValue()) collect(ret->getRetValue(), reads);
+            auto code = invoke(call, reads);
+            if (editor.ReplaceText(call->getSourceRange(), code)) reject(loc, "call");
         } else if (!isa<NullStmt, BreakStmt, ContinueStmt>(stmt)) {
             reject(loc, stmt->getStmtClassName());
         }
@@ -624,33 +739,61 @@ public:
             if (auto *use = dyn_cast<UsingDirectiveDecl>(decl))
                 if (use->getNominatedNamespace()->isStdNamespace()) continue;
             auto *fn = dyn_cast<FunctionDecl>(decl);
-            // Index-only helpers may print a marker and return a literal int.
-            if (fn && !fn->isMain() && !fn->getNumParams() && fn->hasBody() &&
-                !fn->hasAttrs() && ctx.hasSameType(fn->getReturnType(), ctx.IntTy)) {
-                auto *block = dyn_cast<CompoundStmt>(fn->getBody());
-                if (!block || block->body_empty()) reject(fn->getLocation(), "index helper");
-                for (auto *child : block->body()) {
-                    if (auto *ret = dyn_cast<ReturnStmt>(child)) {
-                        if (ret != block->body_back() || !ret->getRetValue() ||
-                            !isa<IntegerLiteral>(ret->getRetValue()->IgnoreParenImpCasts()))
-                            reject(child->getBeginLoc(), "index helper return");
-                    } else if (auto *out = dyn_cast<CXXOperatorCallExpr>(child)) {
-                        Reads unused;
-                        std::string text;
-                        stream(out, false, unused, text);
-                    } else reject(child->getBeginLoc(), "index helper");
-                }
-                if (!isa<ReturnStmt>(block->body_back())) reject(fn->getLocation(), "index helper");
-                helpers.insert(fn);
-                continue;
-            }
-            if (!fn || !fn->isMain() || fn->getNumParams() || !fn->hasBody() || fn->hasAttrs())
+            if (!fn || !fn->getIdentifier() || fn->hasAttrs() || fn->isVariadic() ||
+                fn->isConstexpr() || fn->getName().starts_with("bugnary"))
                 reject(decl->getLocation(), decl->getDeclKindName());
+            auto result = fn->getReturnType();
+            if (!result->isVoidType() && !scalarType(result)) reject(fn->getLocation(), "return type");
+            for (auto *p : fn->parameters()) {
+                if (p->getType()->isReferenceType()) reject(p->getLocation(), "reference parameter");
+                if (!scalarType(p->getType()) || p->hasDefaultArg() || p->getType().isVolatileQualified() ||
+                    p->getName().starts_with("bugnary"))
+                    reject(p->getLocation(), "function parameter");
+            }
+            if (fn->isMain()) {
+                if (fn->getNumParams()) reject(fn->getLocation(), "main parameters");
+            } else {
+                auto type = fn->getTypeSourceInfo()->getTypeLoc().getAs<FunctionTypeLoc>();
+                if (!type || type.getLParenLoc().isMacroID()) reject(fn->getLocation(), "function signature");
+                std::string arg = "::trace::Runtime::Call &bugnaryCaller";
+                if (fn->getNumParams()) after(type.getLParenLoc(), arg + ", ");
+                else if (editor.ReplaceText(SourceRange(type.getLParenLoc(), type.getRParenLoc()), "(" + arg + ")"))
+                    reject(fn->getLocation(), "function signature");
+            }
+            if (!fn->doesThisDeclarationHaveABody()) continue;
             auto *body = dyn_cast<CompoundStmt>(fn->getBody());
-            if (!body || found) reject(fn->getLocation(), "function body");
-            found = true;
+            if (!body) reject(fn->getLocation(), "function body");
+            function = fn;
+            hasInput = false;
+            indices = checks = calls = logical = 0;
+            stackBytes = 0;
+            std::string setup;
+            if (fn->isMain()) {
+                found = true;
+                setup = "\n    ::trace::Runtime bugnaryLog(\"trace.jsonl\");";
+            } else {
+                setup = "\n    auto &bugnaryLog = bugnaryCaller.log;\n    ::trace::Runtime::Frame "
+                        "bugnaryFrame(bugnaryCaller, " + std::to_string(line(body->getRBracLoc())) +
+                        (result->isVoidType() ? ", true);" : ", false);");
+                unsigned i = 0;
+                for (auto *p : fn->parameters()) {
+                    if (!p->getIdentifier()) reject(p->getLocation(), "unnamed parameter");
+                    ids.emplace(p, ids.size() + 1);
+                    initialized.insert(p);
+                    setup += "\n    bugnaryFrame.parameter(" + std::to_string(i++) + ", " +
+                        std::to_string(line(p->getLocation())) + ", " + ref(p) + ", " + p->getNameAsString() + ");";
+                }
+            }
             statement(body);
-            std::string setup = "\n    ::trace::Runtime bugnaryLog(\"trace.jsonl\");";
+            if (!fn->isMain() && !body->body_empty() && !alwaysReturns(body)) {
+                auto end = std::to_string(line(body->getRBracLoc()));
+                after(endToken(body->body_back()), result->isVoidType()
+                    ? " bugnaryFrame.finish(" + end + ");" : " bugnaryFrame.missing();");
+            }
+            for (unsigned i = 1; i <= logical; ++i)
+                setup += "\n    bool bugnaryTaken" + std::to_string(i) + " = false;";
+            for (unsigned i = 1; i <= calls; ++i)
+                setup += "\n    ::trace::Ref bugnaryResult" + std::to_string(i) + "{};";
             for (unsigned i = 1; i <= indices; ++i)
                 setup += "\n    int bugnaryIndex" + std::to_string(i) + ";";
             for (unsigned i = 1; i <= checks; ++i)

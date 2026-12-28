@@ -10,6 +10,16 @@ const trace = [
 ];
 const get = n => trace[n - 1];
 
+test('returns carry arguments and control across frame exits without becoming slice roots', async () => {
+  const events = [
+    event(1), event(2, [], null, 'call'), event(3, [1]), event(4, [3], null, 'branch'),
+    event(5, [3], 4, 'return'), event(6, [], null, 'frame_exit'), event(7, [5]),
+  ];
+  const load = step => events[step - 1];
+  expect(await backwardSlice(load, 7)).toMatchObject({ steps: [1, 3, 4, 5, 7], missing: [] });
+  expect(await backwardSlice(load, 5)).toBeNull();
+});
+
 test('nested branch reads, duplicate reads and shared causes visit each step once', async () => {
   const load = vi.fn(get);
   const result = await backwardSlice(load, 7);
