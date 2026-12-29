@@ -38,8 +38,16 @@ export function stressTestsRouter(secret, enqueue) {
     const id = sessionIdSchema.safeParse(req.params.id);
     if (!id.success) return res.status(400).json({ error: 'Invalid stress-test ID' });
     const result = await StressTest.findOne({ _id: id.data, userId: req.user._id })
-      .select('-_id size status tested seed input solutionOutput bruteOutput program reason message').lean();
+      .select('-_id size status tested seed input solutionOutput bruteOutput program reason message ' +
+        'original smallestFound shrinkAttempts shrinkErrors shrinkStop').lean();
     if (!result) return res.status(404).json({ error: 'Stress test not found' });
+    if (result.status === 'mismatch') {
+      // Keep the original top-level fields for existing clients and support older jobs.
+      const { size, seed, input, solutionOutput, bruteOutput } = result;
+      result.original ??= { size, seed, input, solutionOutput, bruteOutput };
+      result.smallestFound ??= result.original;
+      Object.assign(result, result.original);
+    }
     res.set('Cache-Control', 'no-store').json({ id: id.data, ...result });
   });
   return router;

@@ -19,6 +19,10 @@ const sessionSchema = new mongoose.Schema({
 
 export const Session = mongoose.model('Session', sessionSchema);
 
+const mismatchCase = new mongoose.Schema({
+  size: Number, seed: Number, input: String, solutionOutput: String, bruteOutput: String,
+}, { _id: false });
+
 const stressSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
   code: { type: String, required: true },
@@ -27,6 +31,11 @@ const stressSchema = new mongoose.Schema({
   size: { type: Number, required: true },
   status: { type: String, enum: STRESS_STATES, default: 'queued' },
   tested: { type: Number, default: 0 },
+  original: mismatchCase,
+  smallestFound: mismatchCase,
+  shrinkAttempts: Number,
+  shrinkErrors: Number,
+  shrinkStop: String,
   seed: Number,
   input: String,
   solutionOutput: String,

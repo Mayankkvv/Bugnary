@@ -4,7 +4,7 @@ import { MAX_ERROR_LENGTH, stressTestSchema } from '@bugnary/shared';
 import { LimitReached, withSandbox } from './container.js';
 
 export const stressLimits = Object.freeze({
-  seeds: 20, totalMs: 40000, runMs: 2000, outputBytes: 65536,
+  seeds: 20, shrinkSizes: 8, shrinkSeeds: 3, totalMs: 40000, runMs: 2000, outputBytes: 65536,
 });
 
 class ProgramError extends Error {
@@ -40,7 +40,7 @@ export async function runStress(submission, overrides = {}) {
     if (!Object.hasOwn(stressLimits, key) || !Number.isSafeInteger(value) ||
         value < 1 || value > stressLimits[key]) throw new RangeError('Invalid stress limit');
   }
-  const { seeds, totalMs, runMs, outputBytes } = { ...stressLimits, ...overrides };
+  const { seeds, shrinkSizes, shrinkSeeds, totalMs, runMs, outputBytes } = { ...stressLimits, ...overrides };
   const until = performance.now() + totalMs;
   let program, seed, tested = 0;
   const runners = {};
@@ -64,14 +64,58 @@ export async function runStress(submission, overrides = {}) {
     if (!isUtf8(result.out)) throw new ProgramError('invalid_output', 'Expected UTF-8 text');
     return result.out.toString();
   }
+  async function checkCase(size, seed) {
+    const input = await execute('generator', seed + ' ' + size + '\n');
+    const bruteOutput = await execute('brute', input);
+    const solutionOutput = await execute('solution', input);
+    if (bruteOutput.trimEnd() === solutionOutput.trimEnd()) return null;
+    return { size, seed, input, bruteOutput, solutionOutput };
+  }
+
+  async function shrink(original) {
+    let smallestFound = original;
+    let lower = 1, shrinkAttempts = 0, shrinkErrors = 0, shrinkStop;
+    try {
+      for (let i = 0; i < shrinkSizes && lower < smallestFound.size; i++) {
+        // Probe size 1 first. Scan small gaps in order and bisect large gaps.
+        // A passing probe can skip a failing size when the bug is non-monotonic.
+        const gap = smallestFound.size - lower;
+        const size = i === 0 || gap <= shrinkSizes - i ? lower : lower + Math.floor(gap / 2);
+        for (let j = 0; j < Math.min(shrinkSeeds, seeds); j++) {
+          if (performance.now() >= until) throw new LimitReached('total_timeout');
+          const seed = 1 + (original.seed - 1 + j) % seeds;
+          shrinkAttempts++;
+          try {
+            const mismatch = await checkCase(size, seed);
+            if (mismatch) {
+              smallestFound = mismatch;
+              break;
+            }
+          } catch (err) {
+            if (!(err instanceof ProgramError)) throw err;
+            shrinkErrors++;
+          }
+        }
+        if (smallestFound.size !== size) lower = size + 1;
+      }
+    } catch (err) {
+      // A killed Docker client may leave the program running. Stop probing
+      // immediately and unwind all three sandboxes before publishing.
+      if (!(err instanceof LimitReached)) throw err;
+      shrinkStop = err.message;
+    }
+    const message = smallestFound === original
+      ? 'No smaller case found. Kept the original.'
+      : 'Smallest found at size ' + smallestFound.size + '.';
+    return { status: 'mismatch', tested, original, smallestFound, message,
+      shrinkAttempts, shrinkErrors, shrinkStop };
+  }
+
   async function compare() {
     for (seed = 1; seed <= seeds; seed++) {
-      const input = await execute('generator', seed + ' ' + size + '\n');
-      const bruteOutput = await execute('brute', input);
-      const solutionOutput = await execute('solution', input);
+      const original = await checkCase(size, seed);
       tested++;
-      if (bruteOutput.trimEnd() !== solutionOutput.trimEnd())
-        return { status: 'mismatch', tested, seed, input, bruteOutput, solutionOutput };
+      if (original) return shrink(original);
     }
     return { status: 'no_mismatch', tested, message: 'No mismatch found in ' + tested + ' tested seeds.' };
   }

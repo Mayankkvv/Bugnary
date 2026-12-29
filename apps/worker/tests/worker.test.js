@@ -323,29 +323,76 @@ async function stressResult(submission, name) {
   return (await api.get(path).set('Authorization', auth).expect(200)).body;
 }
 
-test('first mismatch survives the real API, queue and sandbox with only three compilations', async () => {
-  const sample = name => readFile(new URL('../../../tests/samples/stress/' + name + '.cpp', import.meta.url), 'utf8');
+async function checkReuseAndCleanup(run) {
   const original = containers.withSandbox;
   const compiled = [];
+  const deadlines = new Set();
   const spy = vi.spyOn(containers, 'withSandbox').mockImplementation((limits, task, deadline) =>
     original(limits, box => task({ ...box, compile(args, source, bytes) {
       if (args[0] === 'clang++') {
         compiled.push(box.name);
+        deadlines.add(deadline);
         expect(source.toString()).not.toContain('trace.jsonl');
       }
       return box.compile(args, source, bytes);
     } }), deadline));
   try {
-    const result = await stressResult({
-      generator: await sample('generator'), brute: await sample('brute'), code: await sample('bug'), size: 5,
-    }, 'first');
-    expect(result).toEqual({ id: expect.any(String), size: 5, status: 'mismatch', tested: 3, seed: 3,
-      input: '8\n', bruteOutput: '64\n', solutionOutput: '65\n' });
+    await run();
+    expect(deadlines.size).toBe(1);
     expect(compiled).toHaveLength(3);
     expect(new Set(compiled).size).toBe(3);
     expect(execFileSync('docker', ['ps', '-a', '--format', '{{.Names}}'], { encoding: 'utf8', windowsHide: true })
       .split(/\r?\n/).filter(name => compiled.includes(name))).toEqual([]);
   } finally { spy.mockRestore(); }
+}
+
+test('shrink reuses three compilations, checks multiple seeds and retains the original', async () => {
+  const sample = name => readFile(new URL('../../../tests/samples/stress/' + name + '.cpp', import.meta.url), 'utf8');
+  await checkReuseAndCleanup(async () => {
+    const result = await stressResult({
+      generator: await sample('generator'), brute: await sample('brute'), code: await sample('bug'), size: 5,
+    }, 'first');
+    const original = { size: 5, seed: 3, input: '8\n', bruteOutput: '64\n', solutionOutput: '65\n' };
+    expect(result).toEqual({ id: expect.any(String), status: 'mismatch', tested: 3, ...original,
+      original, smallestFound: { ...original, size: 3, seed: 5 }, message: 'Smallest found at size 3.',
+      shrinkAttempts: 9, shrinkErrors: 0 });
+  });
+}, 70000);
+
+const sizeGenerator = plain('int seed,n; std::cin >> seed >> n; std::cout << n;');
+const squareCase = size => ({
+  seed: 1, size, input: String(size), bruteOutput: String(size * size), solutionOutput: String(size * size + 1),
+});
+
+test('no smaller mismatch keeps the original and explains the result', async () => {
+  const result = await stressResult({
+    generator: sizeGenerator, brute: reference, size: 2,
+    code: plain('int n; std::cin >> n; std::cout << n*n + (n==2);'),
+  }, 'unchanged');
+  expect(result).toMatchObject({ status: 'mismatch', original: squareCase(2), smallestFound: squareCase(2),
+    shrinkAttempts: 3, shrinkErrors: 0, message: 'No smaller case found. Kept the original.' });
+}, 70000);
+
+test('generator, brute and solution errors are skipped even when they print different output', async () => {
+  const result = await stressResult({
+    size: 4,
+    generator: plain('int seed,n; std::cin >> seed >> n; std::cout << n; return n==1 && seed==1;'),
+    brute: plain('int n; std::cin >> n; std::cout << n*n; return n==1;'),
+    code: plain('int n; std::cin >> n; std::cout << n*n+1; return n==2;'),
+  }, 'skip-errors');
+  expect(result).toMatchObject({ status: 'mismatch', original: squareCase(4), smallestFound: squareCase(3),
+    shrinkAttempts: 7, shrinkErrors: 6, message: 'Smallest found at size 3.' });
+}, 70000);
+
+test('a timeout after a smaller mismatch preserves that case and cleans up all containers', async () => {
+  await checkReuseAndCleanup(async () => {
+    const result = await stressResult({
+      generator: sizeGenerator, brute: reference, size: 12,
+      code: plain('int n; std::cin >> n; if(n==2) while(true){} std::cout << n*n+(n>=3);'),
+    }, 'shrink-timeout');
+    expect(result).toMatchObject({ status: 'mismatch', original: squareCase(12),
+      smallestFound: squareCase(7), shrinkStop: 'timeout', shrinkAttempts: 5 });
+  });
 }, 70000);
 
 test('matching main and Solution stop at the seed limit without claiming correctness', async () => {
@@ -374,3 +421,25 @@ test('a shared deadline ends the job and cannot be raised', async () => {
   for (const [key, cap] of Object.entries(stressLimits))
     await expect(runStress(matching, { [key]: cap + 1 })).rejects.toThrow('Invalid stress limit');
 }, 20000);
+
+test('a shared deadline during the last program of a probe discards the partial comparison', async () => {
+  // Inject the same deadline signal as Docker without depending on host compilation speed.
+  const ok = text => ({ code: 0, out: Buffer.from(text), err: Buffer.alloc(0) });
+  let executions = 0;
+  const spy = vi.spyOn(containers, 'withSandbox').mockImplementation((limits, task) =>
+    task({
+      compile: async () => ok(''),
+      run: async () => {
+        executions++;
+        if (executions === 6) throw new containers.LimitReached('total_timeout');
+        return ok(['5', '25', '26', '1', '1'][executions - 1]);
+      },
+    }));
+  try {
+    const result = await runStress(matching);
+    expect(result).toMatchObject({ status: 'mismatch', tested: 1,
+      original: squareCase(5), smallestFound: squareCase(5),
+      shrinkStop: 'total_timeout', shrinkAttempts: 1, shrinkErrors: 0 });
+    expect(executions).toBe(6);
+  } finally { spy.mockRestore(); }
+});

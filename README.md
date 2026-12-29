@@ -91,8 +91,8 @@ marks the session `failed` and returns HTTP 503 with its ID and a generic error.
 ### Stress testing two C++17 solutions
 
 Start the same local API and worker used for sessions. Rebuild the sandbox
-image to include the untraced wrapper. This step adds API access only.
-There is no stress-test UI or input shrinking yet.
+image to include the untraced wrapper. Stress testing and shrinking are
+available through the API only.
 
 - `POST /api/stress-tests` takes exactly `code`, `brute`, `generator` and
   `size`. The three source strings must be nonblank and at most 64 KiB
@@ -114,11 +114,12 @@ There is no stress-test UI or input shrinking yet.
   Each seed starts a new process in the same container for that role.
   No trace is generated. The runner compares stdout after removing trailing
   whitespace. Leading and internal whitespace count. The first difference
-  stops the job and stores the exact input and both original outputs.
+  ends the initial search and starts a bounded search for a smaller case.
 
 | Limit | Value |
 | --- | --- |
-| Seeds | 1 through 20, with the requested size unchanged |
+| Initial seeds | 1 through 20 at the requested size |
+| Shrinking | Up to 8 smaller sizes and 3 seeds per size, using the remaining time |
 | Total work | 40 seconds including sandbox setup and compilation. Cleanup follows even on timeout. |
 | Compilation | Up to 15 seconds per program within the shared budget |
 | Execution | 2 seconds per program per seed |
@@ -129,7 +130,34 @@ first differing seed. A `no_mismatch` result covers the tested seeds only.
 It does not prove correctness. An `error` names the active `program`
 (`generator`, `brute` or `solution`), a reason and a short message.
 `total_timeout` applies to the whole job. A `failed` job indicates a queue
-or worker problem. The `tested` count includes completed comparisons only.
+or worker problem. The `tested` count includes completed comparisons in
+the initial search only.
+
+#### Shrinking a mismatch
+
+The runner reuses the compiled programs and the original 40-second deadline.
+It changes the generator's size argument without editing generated input or
+either solution. It tries size 1 first, checks small ranges in ascending order
+and probes the midpoint of larger ranges. At each size it tries the original
+failing seed and up to two subsequent seeds, wrapping from 20 to 1.
+
+A candidate replaces the best case only if generation and both runs succeed
+and the outputs still differ. Program errors skip that candidate. A timeout
+or output limit stops shrinking immediately and preserves the best verified
+case. All containers are then removed.
+
+For new mismatches, `GET /api/stress-tests/:id` includes these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `original` | First mismatch, including `size`, `seed`, `input`, `bruteOutput` and `solutionOutput`. The top-level case fields also describe this case. |
+| `smallestFound` | Same fields for the lowest generator size found. If no smaller case was found, this equals `original` and the message says so. |
+| `shrinkAttempts`, `shrinkErrors` | Number of candidate runs started and number skipped for program errors. |
+| `shrinkStop` | Present when a limit stopped the search, such as `timeout`, `total_timeout` or `output_limit`. |
+
+**Smallest found** refers to the generator size. The input text can stay
+the same or even grow. The search can miss a failing size or seed, especially
+when failures occur at scattered sizes.
 
 #### Reproduce the known mismatch in PowerShell
 
@@ -154,8 +182,9 @@ $result
 ```
 
 The generator adds the seed to 5. At seed 3 it prints 8. The brute returns
-64 and the buggy method adds one, returning 65. The result preserves the
-newlines. Run `npm.cmd test -w @bugnary/api` and then
+64 and the buggy method adds one, returning 65. With enough time, the
+smallest found has size 3 and seed 5. Both pairs produce the same input, 8.
+Inspect `$result.original` and `$result.smallestFound` to compare them. Run `npm.cmd test -w @bugnary/api` and then
 `npm.cmd test -w @bugnary/worker` for request and sandbox coverage.
 
 ### Running the worker
