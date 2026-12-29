@@ -58,6 +58,15 @@ export function sessionsRouter(secret, enqueue, notify) {
     res.json({ id: session.id, status: session.status, error: session.error, output: session.output });
   });
 
+  router.get('/:id/submission', async (req, res) => {
+    const id = sessionIdSchema.safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: 'Invalid session ID' });
+    const submission = await Session.findOne({ _id: id.data, userId: req.user._id })
+      .select('-_id site code input expected status error').lean();
+    if (!submission) return res.status(404).json({ error: 'Session not found' });
+    res.set('Cache-Control', 'no-store').json({ id: id.data, ...submission });
+  });
+
   router.get('/:id/trace', async (req, res) => {
     const id = sessionIdSchema.safeParse(req.params.id);
     const query = traceQuerySchema.safeParse(req.query);

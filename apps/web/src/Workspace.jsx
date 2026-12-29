@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, CodeXml, LoaderCircle, LogOut, Play, TriangleAlert } from 'lucide-react';
 import { request } from './api.js';
 import { active, useSession } from './useSession.js';
@@ -72,14 +72,44 @@ export default function Workspace({ token, expire, logout, brand }) {
   const [editing, setEditing] = useState(true);
   const [index, select] = useState(0);
 
+  const [route] = useState(() => location.pathname.match(/^\/sessions\/([^/]+)\/?$/)?.[1]);
+  const [opening, setOpening] = useState(Boolean(route));
+  const [openError, setOpenError] = useState('');
+
+  useEffect(() => {
+    if (!route || !opening) return;
+    if (!/^[a-f0-9]{24}$/.test(route)) {
+      setOpenError('Invalid session ID.');
+      setOpening(false);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    request('sessions/' + route + '/submission', { token, expire, signal }).then(data => {
+      if (signal.aborted) return;
+      start(data);
+      setCode(data.code);
+      setInput(data.input);
+      setExpected(data.expected ?? '');
+      setEditing(false);
+      setOpening(false);
+    }).catch(err => {
+      if (signal.aborted) return;
+      setOpenError(err.message || 'Could not open session.');
+      setOpening(false);
+    });
+    return () => controller.abort();
+  }, [route, opening, token, expire, start]);
+
   async function submit(event) {
     event.preventDefault();
     setPending(true);
     setError('');
     try {
-      const body = { site: 'web', language: 'C++17', code, input, ...(expected && { expected }) };
+      const body = { site: job?.site || 'web', language: 'C++17', code, input, ...(expected && { expected }) };
       const state = await request('sessions', { token, body, expire });
-      start({ ...state, code });
+      if (route) history.replaceState(null, '', '/sessions/' + state.id);
+      start({ ...state, code, site: body.site });
       select(0);
       setEditing(false);
     } catch (err) {
@@ -95,6 +125,12 @@ export default function Workspace({ token, expire, logout, brand }) {
       <button onClick={() => logout()}><LogOut /> Log out</button>
     </div></header>
     <main className="workspace">
+      {opening ? <p role="status">Opening session…</p> : openError ?
+        <section className="panel failure" role="alert">
+          <p>{openError}</p>
+          <button onClick={() => { setOpenError(''); setOpening(true); }}>Retry</button>
+          <a href="/">New submission</a>
+        </section> : <>
       <div className="heading">
         <h1>{editing ? 'New submission' : 'Submission'}</h1>
         {editing && job?.events && <button disabled={pending} onClick={() => setEditing(false)}>Back to trace</button>}
@@ -122,6 +158,7 @@ export default function Workspace({ token, expire, logout, brand }) {
             </button>
           </aside>
         </form>}
+      </>}
     </main>
   </>;
 }

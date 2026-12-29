@@ -108,6 +108,19 @@ function client(token, userId) {
   return io(url, { auth: { token, userId }, reconnection: false, autoConnect: false });
 }
 
+test.each(['polling', 'websocket'])('rejects foreign %s origins even with a valid JWT', async transport => {
+  const socket = io(url, {
+    auth: { token: owner.slice(7) }, transports: [transport], reconnection: false,
+    extraHeaders: { Origin: 'https://example.org' }, autoConnect: false,
+  });
+  try {
+    const rejected = once(socket, 'connect_error');
+    socket.connect();
+    const [error] = await rejected;
+    expect(error.message).not.toBe('Unauthorized');
+  } finally { socket.disconnect(); }
+});
+
 test('Socket.IO rejects invalid credentials', async () => {
   const socket = client('invalid');
   try {

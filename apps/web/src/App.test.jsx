@@ -347,3 +347,22 @@ test('array selection respects the index, missing writes, partial slices and ret
   click('Close dependencies');
   expect(screen.queryByRole('region', { name: 'Dependency slice' })).toBeNull();
 });
+
+test('session link handles owner lookup failure and retries without posting', async () => {
+  const id = 'a'.repeat(24);
+  history.replaceState(null, '', '/sessions/' + id);
+  try {
+    reply({ error: 'Session not found' }, 404);
+    render(<App />);
+    await screen.findByText('Session not found');
+    expect(fetch.mock.calls[0][0]).toBe('/api/sessions/' + id + '/submission');
+    reply({ id, site: 'leetcode', status: 'unsupported', code: 'class Solution {};', input: '7', error: 'No method' });
+    reply({ status: 'unsupported', error: 'No method' });
+    click('Retry');
+    await screen.findByText('No method');
+    click('Edit submission');
+    expect(screen.getByLabelText('Source code').value).toBe('class Solution {};');
+    expect(screen.getByLabelText('Input').value).toBe('7');
+    expect(fetch.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
+  } finally { history.replaceState(null, '', '/'); }
+});

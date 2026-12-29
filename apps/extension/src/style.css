@@ -1,0 +1,27 @@
+* { box-sizing: border-box }
+body { margin: 0; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; color: #102e2c; background: #f6f8f6 }
+header, button, [role=status] { display: flex; align-items: center; gap: 8px }
+header { padding: 15px 18px; color: white; background: #092e2b; font-size: 20px; font-weight: 700; letter-spacing: -.6px }
+header span { display: grid; place-items: center; color: #092e2b; background: #8ff2bd; border-radius: 9px; width: 32px; height: 32px }
+header button { margin-left: auto; font-size: 13px; color: #d6f7e7 }
+main { padding: 22px 18px; max-width: 620px; margin: auto }
+h1 { margin: 0; font-size: 22px; letter-spacing: -.6px }
+p, small { color: #526765; margin: 3px 0 0; font-weight: 400 }
+small { font-size: 12px; display: block; margin-top: 14px }
+label { display: block; margin-top: 18px; font-weight: 600 }
+label small { float: right; margin-top: 2px }
+input, textarea, .run { border: 1px solid #ceded9; border-radius: 10px; padding: 12px; background: white }
+input, textarea { color: inherit; display: block; width: 100%; margin-top: 6px; font: 14px "Segoe UI", sans-serif }
+textarea { resize: vertical; font: 13px/1.55 Consolas, monospace; tab-size: 2 }
+:focus-visible { outline: 2px solid #26a77b; outline-offset: 2px }
+button { cursor: pointer; background: transparent; border: none; padding: 0; color: #076b54; font: 600 14px "Segoe UI", sans-serif }
+button:hover { text-decoration: underline }
+button:disabled { opacity: .6; cursor: default }
+.primary { color: white; background: #076b54; width: 100%; margin-top: 18px; justify-content: center; border-radius: 10px; min-height: 44px }
+.primary:hover:enabled { background: #055642; text-decoration: none }
+.run { margin-top: 16px }
+[role=status] { font-weight: 650 }
+[role=status] span { width: 8px; height: 8px; border-radius: 50%; background: #076b54 }
+[role=status] .pulse { background: #ca8115 }
+.open { margin-top: 12px }
+[role=alert] { color: #922d21; background: #fff0ec; padding: 10px; border-radius: 8px; margin-top: 12px; overflow-wrap: anywhere; white-space: pre-wrap }

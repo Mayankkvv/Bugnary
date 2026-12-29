@@ -1,10 +1,12 @@
+import { browserOrigins, localWeb } from './origins.js';
 import express from 'express';
 import { HEALTH_PATH } from '@bugnary/shared';
 import { authRouter } from './routes/auth.js';
 import { sessionsRouter } from './routes/sessions.js';
 
-export function createApp(jwtSecret, enqueue, notify) {
+export function createApp(jwtSecret, enqueue, notify, web = localWeb) {
   const app = express();
+  app.use(browserOrigins(web));
   app.disable('x-powered-by');
   app.use('/api/sessions', sessionsRouter(jwtSecret, enqueue, notify));
   app.use(express.json());

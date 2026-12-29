@@ -1,3 +1,4 @@
+import { allowed, localWeb } from './origins.js';
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { sessionStatusSchema, statusChannel } from '@bugnary/shared';
@@ -7,13 +8,22 @@ import { authenticate } from './middleware/auth.js';
 
 const room = id => 'owner:' + id;
 
-export function createApiServer(secret, producer) {
+export function createApiServer(secret, producer, web = localWeb) {
   function notify({ id, userId, status, error }) {
     io.to(room(userId)).emit('session:status', { sessionId: id, status, error });
   }
 
-  const server = createServer(createApp(secret, producer.enqueue, notify));
-  const io = new Server(server);
+  const server = createServer(createApp(secret, producer.enqueue, notify, web));
+  const io = new Server(server, {
+    cors: { origin: (origin, done) => done(null, allowed(origin, web)) },
+    allowRequest: (req, done) => done(null, allowed(req.headers.origin, web)),
+  });
+  // Check subsequent polling requests and upgrades with a session ID too.
+  io.engine.use((req, res, next) => {
+    if (allowed(req.headers.origin, web)) return next();
+    res.writeHead(403);
+    res.end();
+  });
   io.use(async (socket, next) => {
     try {
       const account = await authenticate(socket.handshake.auth?.token, secret);

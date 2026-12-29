@@ -6,7 +6,7 @@ A debugger that shows why a C++ submission gives a wrong answer.
 
 Use Node.js 22.22.2+, 24.15+ or 26+ and Docker Compose for all workspaces
 and tests. Run these commands from the repository root. The npm workspaces
-are `apps/api`, `apps/worker`, `apps/web` and `packages/shared`.
+are `apps/api`, `apps/worker`, `apps/web`, `apps/extension` and `packages/shared`.
 
 ```sh
 npm ci
@@ -69,6 +69,7 @@ unknown fields.
 | --- | --- |
 | `POST /api/sessions` | HTTP 201 with `id` and status `queued` |
 | `GET /api/sessions/:id` | HTTP 200 with `id`, `status` and `error`. Other users' sessions and missing IDs both return 404. |
+| `GET /api/sessions/:id/submission` | Owner-only source, input, optional expected output, site, status and error. Missing or foreign sessions return 404. |
 | `GET /api/sessions/:id/trace?chunk=0` | HTTP 200 with `index` and up to 250 ordered `events` for the owner. |
 | `GET /api/sessions/:id/slice?step=7` | HTTP 200 with ordered `steps`, causal `edges`, `missing` links and a `truncated` flag for a recorded write. |
 
@@ -112,7 +113,7 @@ chunk proves a gap, but a missing final chunk cannot be distinguished from
 the end.
 Only the final attempt's chunks are visible. Retries replace partial results.
 
-Run `npm test` for API, worker and web tests. Backend tests use temporary databases
+Run `npm test` for API, worker, web and extension tests in sequence. Backend tests use temporary databases
 and queues on the local services. The worker tests require the sandbox image.
 Run the sandbox and tracer suites separately using the commands below.
 
@@ -385,6 +386,59 @@ the memory ceiling. The fixed PID, filesystem and network probes run under
 the same limits without depending on the tracer accepting unsupported APIs.
 They check kernel enforcement separately from language rejection. Docker
 isolation still relies on the host kernel and Docker daemon.
+
+## Chrome side panel for manual practice
+
+The extension has no content scripts, page access to LeetCode, clipboard reader
+or automatic submission. It cannot tell which page you have open. Use it for
+practice only, outside live contests.
+
+1. Install the dependencies and set up the root `.env` as above. Start Docker
+   Desktop and run these commands from the repository root in PowerShell.
+
+   ```powershell
+   docker compose up -d --wait mongo redis
+   npm.cmd run build -w @bugnary/extension
+   ```
+
+2. With the sandbox image built, start `npm.cmd start`, `npm.cmd run worker`
+   and `npm.cmd run web` in three terminals. Create an account at
+   [Bugnary](http://127.0.0.1:5173) if needed.
+3. In Chrome 116 or later, visit `chrome://extensions`, turn on **Developer mode**,
+   click **Load unpacked** and select **apps/extension/dist**. Pin Bugnary and
+   click its toolbar icon to open the side panel.
+4. Log in. Paste [Two Sum](tests/samples/solution.cpp) into **Solution**.
+   Paste the following two lines into **Input**.
+
+   ```text
+   [2,7,11,15]
+   9
+   ```
+
+5. Click **Debug this** once. Watch for **Done** or a diagnostic. **Open debugger**
+   opens `/sessions/<id>`. Sign in with the same account in the new tab.
+   The tab uses its own login. Click **Last** to check the result at step 25.
+   The returned indices are 0 and 1.
+
+Code and input stay in panel memory until you click **Debug this**. The extension
+keeps the JWT in `chrome.storage.session`. Only the session ID travels in the
+debugger URL. Log out separately in the panel and web tab. If the API is
+offline, start it and submit again. Closing the panel discards the draft.
+
+The API and Socket.IO accept browser origins only from
+`http://127.0.0.1:5173` and
+`chrome-extension://fgcegcnpihpjjjphcjmadbdgolkkedif`. The public manifest
+key pins the unpacked ID. Clients without an Origin header still need a JWT
+for protected requests. Chrome host permissions cover HTTP localhost across
+ports. The built extension's connection policy limits HTTP and WebSocket
+traffic to the local API port (default 3000). After changing `PORT` or
+extension files, rebuild and click **Reload** on the extension card.
+
+Run `npm.cmd test -w @bugnary/extension` for panel tests. The unpacked
+extension test needs a separate Playwright Chrome for Testing installation.
+Run `npx.cmd playwright install chromium --no-shell` once, then
+`npm.cmd run test:e2e -- extension.spec.js` with the local data services
+running. It opens the actual panel document in an isolated browser profile.
 
 ## Debug a Solution method through the API
 

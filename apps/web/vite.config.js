@@ -12,6 +12,8 @@ export default defineConfig(({ mode }) => {
     plugins: [react()],
     server: {
       host: '127.0.0.1',
+      strictPort: true,
+      cors: false,
       proxy: { '/api': target, '/socket.io': { target, ws: true } },
     },
     test: { environment: 'jsdom' },

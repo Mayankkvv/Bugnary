@@ -86,6 +86,16 @@ test('owner fetches status only and omitted language defaults to C++17', async (
   expect((await Session.findById(body.id)).language).toBe('C++17');
 });
 
+test('only the owner can reopen a submitted draft', async () => {
+  const { body } = await create().expect(201);
+  const url = '/api/sessions/' + body.id + '/submission';
+  await api.get(url).expect(401);
+  await api.get(url).set('Authorization', other.auth).expect(404);
+  const res = await api.get(url).set('Authorization', owner.auth).expect('Cache-Control', 'no-store').expect(200);
+  expect(res.body).toEqual({ ...body, site: 'web', code: submission.code, input: submission.input,
+    expected: submission.expected, error: null });
+});
+
 test('foreign and absent sessions are indistinguishable', async () => {
   const { body } = await create().expect(201);
   const foreign = await fetchSession(body.id, other).expect(404);

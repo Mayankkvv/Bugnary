@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Bugnary",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "description": "Paste a C++17 Solution and open its trace in your local Bugnary debugger.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1OZh4q5AmAQzdMpx3MNUC8G9n7m9uIRw693D3puYfFR3wejmzJGzn/XxWf94umFu4txtPBd4mH7Va/yf/kMQrTbyNclnWaq6uD70RLQApCafCOuMag84SQdknuBkRmvQaR0hDqEQyNnWDAvP+o6a2nqLX6NvlJ27ovLLvnuwJ77ZVKnRTCWGJc7xiFzypg8KE2PYSq/PgjPmavgAZXxl/dSd+dtil+cRBHuJycyHf6LYaCJa2gGZ7d8/6uL/pw3REUZpvcp8hWcfWFe9Lq2y1TaiV0LqzlUv1CHqAtBQx5Pq8/dsoAPfjb8cJ5xX4AxpfPkSIHajEBZGdG1aMJluBwIDAQAB",
+  "permissions": [
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://localhost/*"
+  ],
+  "action": {
+    "default_title": "Open Bugnary"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src http://localhost:3000 ws://localhost:3000"
+  }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import { loadTrace, request } from './api.js';
 
@@ -83,9 +83,9 @@ export function useSession(token, expire) {
     return () => controller.abort();
   }, [id, hasTrace, token, expire, attempt]);
 
+  const start = useCallback(next => { setIssue(''); setJob(next); }, []);
   return {
-    job, online, issue,
-    start(next) { setIssue(''); setJob(next); },
+    job, online, issue, start,
     retry() { setIssue(''); setAttempt(n => n + 1); },
   };
 }

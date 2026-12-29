@@ -28,7 +28,8 @@ export const test = base.extend({
       // Keep the off-by-one slice complete and force a short cutoff on the long chain.
       process.env.SLICE_MAX_DEPTH = String(sliceDepth);
       process.env.SLICE_MAX_SIZE = '256';
-      api = createApiServer(randomBytes(32), producer);
+      api = createApiServer(randomBytes(32), producer, () =>
+        'http://127.0.0.1:' + vite.httpServer.address().port);
       await api.ready;
       api.server.listen(0, process.platform === 'win32' ? '::1' : '127.0.0.1');
       await once(api.server, 'listening');
