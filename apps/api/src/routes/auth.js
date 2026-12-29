@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import { loginSchema, registerSchema } from '@bugnary/shared';
+import { loginSchema, registerSchema, saveHandleSchema } from '@bugnary/shared';
 import { User } from '../models/User.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -36,6 +36,14 @@ export function authRouter(secret) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
     res.json(account(user));
+  });
+
+  router.post('/codeforces-handle', requireAuth(secret), async (req, res) => {
+    const input = saveHandleSchema.safeParse(req.body);
+    if (!input.success) return res.status(400).json({ error: 'Invalid Codeforces handle' });
+    req.user.codeforcesHandle = input.data.codeforcesHandle;
+    await req.user.save();
+    res.json({ user: req.user.toJSON() });
   });
 
   router.get('/me', requireAuth(secret), (req, res) => {

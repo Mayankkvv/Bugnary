@@ -18,6 +18,10 @@ export function createSessionQueue(url = LOCAL_REDIS_URL, name = SESSION_QUEUE) 
   return {
     queue,
     connection,
+    async enqueueImport(importId) {
+      if (connection.status !== 'ready') throw new Error('Redis is unavailable');
+      await queue.add('codeforces', { importId }, { jobId: importId, attempts: 1 });
+    },
     async enqueueStress(stressTestId) {
       if (connection.status !== 'ready') throw new Error('Redis is unavailable');
       await queue.add('stress', { stressTestId }, { jobId: stressTestId, attempts: 1 });

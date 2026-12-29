@@ -59,6 +59,56 @@ after one hour. Keep tokens and signing keys private.
 Invalid inputs return 400, duplicate registrations return 409, and invalid
 credentials or missing, invalid or expired bearer tokens return 401.
 
+### Codeforces history import
+
+Start the API and worker with MongoDB and Redis running. Use a bearer token
+for all requests below. There is no profile screen in this step.
+
+| Request | Result |
+| --- | --- |
+| `POST /api/auth/codeforces-handle` with `{"codeforcesHandle":"your_handle"}` | Saves a handle on the signed-in account. Use the handle alone, without a profile URL. |
+| `POST /api/import/codeforces` with no body | Returns HTTP 202 with a queued job ID for the saved handle. |
+| `GET /api/import/codeforces/:id` | Returns the owner's status, counts and any error. Another account gets 404. |
+
+In PowerShell, with the login token already in `$token`, run the following.
+
+```powershell
+$api = 'http://localhost:3000/api'
+$headers = @{ Authorization = "Bearer $token" }
+$body = @{ codeforcesHandle = (Read-Host 'Codeforces handle') } | ConvertTo-Json
+Invoke-RestMethod "$api/auth/codeforces-handle" -Method Post -Headers $headers -ContentType application/json -Body $body | Out-Null
+$job = Invoke-RestMethod "$api/import/codeforces" -Method Post -Headers $headers
+do {
+    Start-Sleep -Seconds 2
+    $result = Invoke-RestMethod "$api/import/codeforces/$($job.id)" -Headers $headers
+    $result | Select-Object status, pages, processed, inserted, updated, error
+} while ($result.status -in 'queued','running')
+```
+
+Repeat from `$job` to refresh verdicts. A completed job reports `done`.
+Counts cover completed pages. `processed` includes unchanged submissions,
+`inserted` counts new submissions and `updated` counts changed ones.
+Problems are shared by site and external ID. Submission IDs are unique per
+account and source. Changing handles keeps previously imported records.
+Saving a public handle does not verify ownership of the Codeforces account.
+
+The worker reads public [user.status](https://codeforces.com/apiHelp/methods#user.status)
+pages of 500 from position 1 in descending ID order. It stores
+[problem and submission metadata](https://codeforces.com/apiHelp/objects#Submission)
+including tags, optional rating, verdict and UTC submission date. A missing
+verdict becomes `PENDING`. No source code or Codeforces credentials are needed.
+New submissions during a scan may appear on the next import.
+
+Workers sharing Redis space requests at least 2.1 seconds apart to respect
+the [Codeforces API limit](https://codeforces.com/apiHelp) of one call per
+two seconds. One import per account can be active (409) and at most five
+starts per minute are allowed (429). A large import uses the worker until
+it finishes. A temporary outage or throttling gets at most one retry per page.
+A terminal error returns `failed` or `partial` if pages were already saved.
+Correct an `invalid_handle` or wait for `rate_limited` or `api_unavailable`
+to clear, then start a new job. It scans from the beginning and safely
+updates earlier records. Automated tests use saved responses only.
+
 ### Sessions
 
 Send a bearer token with every request. The API gets the owner from the

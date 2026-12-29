@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { handleSchema } from './codeforces.js';
 
 const credentials = {
   email: z.string().trim().toLowerCase().max(254).pipe(z.email()),
@@ -12,5 +13,5 @@ export const loginSchema = z.strictObject(credentials);
 export const registerSchema = z.strictObject({
   ...credentials,
   name: z.string().trim().min(1).max(100),
-  codeforcesHandle: z.string().trim().min(1).max(100).optional(),
+  codeforcesHandle: handleSchema.optional(),
 });

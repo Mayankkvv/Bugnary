@@ -55,3 +55,41 @@ const traceSchema = new mongoose.Schema({
 }, { versionKey: false });
 traceSchema.index({ sessionId: 1, index: 1 }, { unique: true });
 export const TraceChunk = mongoose.model('TraceChunk', traceSchema);
+
+const problemSchema = new mongoose.Schema({
+  site: { type: String, enum: SESSION_SITES, required: true },
+  externalId: { type: String, required: true },
+  title: { type: String, required: true },
+  url: String,
+  difficulty: Number,
+  topics: [String],
+});
+problemSchema.index({ site: 1, externalId: 1 }, { unique: true });
+export const Problem = mongoose.model('Problem', problemSchema);
+
+const submissionSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  problemId: { type: mongoose.Schema.Types.ObjectId, ref: 'Problem', required: true },
+  verdict: { type: String, required: true },
+  submittedAt: { type: Date, required: true },
+  source: { type: String, enum: ['cf_api', 'extension'], required: true },
+  externalId: { type: String, required: true },
+});
+submissionSchema.index({ userId: 1, source: 1, externalId: 1 }, { unique: true });
+export const Submission = mongoose.model('Submission', submissionSchema);
+
+const importSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  handle: { type: String, required: true },
+  status: { type: String, enum: ['queued', 'running', 'done', 'partial', 'failed'], default: 'queued' },
+  pages: { type: Number, default: 0 },
+  processed: { type: Number, default: 0 },
+  inserted: { type: Number, default: 0 },
+  updated: { type: Number, default: 0 },
+  error: String,
+  createdAt: { type: Date, default: Date.now },
+});
+importSchema.index({ userId: 1 }, {
+  unique: true, partialFilterExpression: { status: { $in: ['queued', 'running'] } },
+});
+export const CodeforcesImport = mongoose.model('CodeforcesImport', importSchema);

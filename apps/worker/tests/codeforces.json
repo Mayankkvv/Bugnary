@@ -1,0 +1,68 @@
+{
+  "first": {
+    "status": "OK",
+    "result": [
+      {
+        "id": 93,
+        "creationTimeSeconds": 1704067200,
+        "problem": {
+          "contestId": 42,
+          "index": "A",
+          "name": "Pairs",
+          "tags": [
+            "math",
+            "implementation"
+          ],
+          "rating": 900
+        }
+      },
+      {
+        "id": 92,
+        "creationTimeSeconds": 1704067100,
+        "problem": {
+          "contestId": 42,
+          "index": "A",
+          "name": "Pairs",
+          "tags": [
+            "math",
+            "implementation"
+          ],
+          "rating": 900
+        },
+        "verdict": "TESTING"
+      }
+    ]
+  },
+  "last": {
+    "status": "OK",
+    "result": [
+      {
+        "id": 91,
+        "creationTimeSeconds": 1704067000,
+        "problem": {
+          "problemsetName": "acmsguru",
+          "index": "100",
+          "name": "Example",
+          "tags": []
+        },
+        "verdict": "WRONG_ANSWER"
+      }
+    ]
+  },
+  "invalid": {
+    "status": "FAILED",
+    "comment": "handle: User with handle fake_missing not found"
+  },
+  "limit": {
+    "status": "FAILED",
+    "comment": "Call limit exceeded"
+  },
+  "outage": {
+    "status": "FAILED",
+    "comment": "Service unavailable"
+  },
+  "empty": {
+    "status": "OK",
+    "result": []
+  }
+}
