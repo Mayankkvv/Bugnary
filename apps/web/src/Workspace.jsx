@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, CodeXml, LoaderCircle, LogOut, Play, TriangleAlert } from 'lucide-react';
+import Profile from './pages/Profile.jsx';
+import MistakeLabel from './components/MistakeLabel.jsx';
 import StressTest from './StressTest.jsx';
 import { request } from './api.js';
 import { active, useSession } from './useSession.js';
@@ -73,7 +75,9 @@ export default function Workspace({ token, expire, logout, brand }) {
   const [editing, setEditing] = useState(true);
   const [index, select] = useState(0);
 
-  const [stress, setStress] = useState(location.pathname === '/stress-tests');
+  const [page, setPage] = useState(location.pathname === '/stress-tests' ? 'stress'
+    : location.pathname === '/profile' ? 'profile' : 'debugger');
+  const [label, setLabel] = useState(null);
   const [debugId, setDebugId] = useState(null);
   const [route] = useState(() => location.pathname.match(/^\/sessions\/([^/]+)\/?$/)?.[1]);
   const [opening, setOpening] = useState(Boolean(route));
@@ -104,9 +108,10 @@ export default function Workspace({ token, expire, logout, brand }) {
     return () => controller.abort();
   }, [route, opening, token, expire, start]);
 
-  function switchPage(showStress, sessionId = job?.id || route) {
-    history.replaceState(null, '', showStress ? '/stress-tests' : sessionId ? '/sessions/' + sessionId : '/');
-    setStress(showStress);
+  function switchPage(next, sessionId = job?.id || route) {
+    const paths = { stress: '/stress-tests', profile: '/profile', debugger: sessionId ? '/sessions/' + sessionId : '/' };
+    history.replaceState(null, '', paths[next]);
+    setPage(next);
   }
 
   function openDebug(state, submission) {
@@ -119,7 +124,7 @@ export default function Workspace({ token, expire, logout, brand }) {
     start({ ...state, code: submission.code, site: submission.site });
     select(0);
     setEditing(false);
-    switchPage(false, state.id);
+    switchPage('debugger', state.id);
   }
 
   async function submit(event) {
@@ -143,16 +148,17 @@ export default function Workspace({ token, expire, logout, brand }) {
   return <>
     <header><div>{brand}
       <nav aria-label="Workspace">
-        <button aria-current={!stress ? 'page' : undefined} onClick={() => switchPage(false)}>Debugger</button>
-        <button aria-current={stress ? 'page' : undefined} disabled={pending || opening}
-          onClick={() => switchPage(true)}>Stress Test</button>
+        {Object.entries({ debugger: 'Debugger', stress: 'Stress Test', profile: 'Profile' }).map(([key, title]) =>
+          <button key={key} aria-current={page === key ? 'page' : undefined} disabled={pending || opening}
+            onClick={() => switchPage(key)}>{title}</button>)}
       </nav>
       <span className={online ? 'online' : 'offline'}>{online ? 'Live' : 'Connecting…'}</span>
       <button onClick={() => logout()}><LogOut /> Log out</button>
     </div></header>
     <main className="workspace">
-      <StressTest visible={stress} token={token} expire={expire} openDebug={openDebug} job={job} />
-      {!stress && (opening ? <p role="status">Opening session…</p> : openError ?
+      <Profile visible={page === 'profile'} token={token} expire={expire} />
+      <StressTest visible={page === 'stress'} token={token} expire={expire} openDebug={openDebug} job={job} />
+      {page === 'debugger' && (opening ? <p role="status">Opening session…</p> : openError ?
         <section className="panel failure" role="alert">
           <p>{openError}</p>
           <button onClick={() => { setOpenError(''); setOpening(true); }}>Retry</button>
@@ -160,8 +166,10 @@ export default function Workspace({ token, expire, logout, brand }) {
         </section> : <>
       <div className="heading">
         <h1>{editing ? 'New submission' : 'Submission'}</h1>
+        {job && !editing && !active(job.status) && <MistakeLabel key={job.id} sessionId={job.id}
+          saved={label?.sessionId === job.id ? label.category : ''} onSave={setLabel} token={token} expire={expire} />}
         {debugId && debugId === job?.id && !editing &&
-          <button onClick={() => switchPage(true)}>Back to stress test</button>}
+          <button onClick={() => switchPage('stress')}>Back to stress test</button>}
         {editing && job?.events && <button disabled={pending} onClick={() => setEditing(false)}>Back to trace</button>}
       </div>
       {!editing && job ? <Result job={job} issue={issue} retry={retry} index={index} token={token} expire={expire}

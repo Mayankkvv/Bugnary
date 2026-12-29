@@ -109,6 +109,34 @@ Correct an `invalid_handle` or wait for `rate_limited` or `api_unavailable`
 to clear, then start a new job. It scans from the beginning and safely
 updates earlier records. Automated tests use saved responses only.
 
+### Using the Profile page
+
+Start the API, worker and web app, sign in and open **Profile** at
+`/profile`. Enter a Codeforces handle, choose **Save handle**, then
+**Import history**. The page shows queued and running states, then counts
+for processed, new and updated submissions. The pencil edits the handle.
+Previous imports stay in your account when you change handles.
+
+If polling fails, **Check status** looks up the same job. You can leave the
+page during an import and return in the same browser tab. A partial import
+keeps completed pages. Import again to pick up missing records. Automatic
+tests use synthetic history and never send handles to Codeforces.
+
+- The initial view covers the past year. **Week**, **Month** and **Year**
+  group submissions and mistake counts. **From** and **To** select the
+  inclusive dates in the browser's time zone.
+- Hover over or tap an activity cell to see the date and submission count.
+  The darkest green means four or more submissions. For longer windows,
+  **Earlier** and **Later** move through the heatmap.
+- Weak topics, elapsed time to fix and solved counts use the selected
+  dates. The revision queue always shows what is due now across all dates.
+  LeetCode history is partial. Small samples show “not enough data”.
+- In the debugger, choose **Add or correct mistake** on a finished session
+  and select **Save label**. Choose a different category and save again to
+  replace the label. The confirmation stays with the current session while
+  navigating in the tab. Reopening the URL shows the add-or-correct form.
+  Corrections count in the original label period.
+
 ### Private profile statistics
 
 Send the signed-in user's bearer token to
