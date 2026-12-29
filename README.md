@@ -109,6 +109,35 @@ the tracer rejects the solution. These stay in memory in the current tab
 until you replace them, reload or log out. Editing the draft leaves the
 last result tied to the submitted code. Run again to test your changes.
 
+#### Debug a maximum-subarray bug
+
+Find the largest sum of a **nonempty** contiguous part of an array. In
+**Stress Test**, paste the three files below and set **Size** to `5`.
+
+| Field | File |
+| --- | --- |
+| Solution | [Kadane's algorithm with a bad initial value](tests/samples/stress/max_subarray_bug.cpp) |
+| Brute force | [Check every nonempty subarray](tests/samples/stress/max_subarray_brute.cpp) |
+| Generator | [Generate negative numbers](tests/samples/stress/max_subarray_generator.cpp) |
+
+Choose **Run stress test**. Seed 1 gives `-5 -2 -8 -5 -2`. The best sum is
+`-2`, but the solution prints `0`. The smallest case found has one element.
+
+```text
+1
+-5
+```
+
+Choose **Debug this input**, go to **Last** and click the value of `best`.
+Line 16 computes `ending = -5`, but line 17 keeps the larger value `0`.
+Click the line 13 entry in the slice. Initializing `best` to zero lets an
+empty subarray win even though the only legal choice is `-5`.
+
+Choose **Back to stress test**, replace line 13 with `int best = a[0];`
+and run again. The corrected solution should match the brute force for
+20 seeds. This generator covers only negative arrays. Other inputs may
+still fail.
+
 #### Stress test API
 
 - `POST /api/stress-tests` takes exactly `code`, `brute`, `generator` and
