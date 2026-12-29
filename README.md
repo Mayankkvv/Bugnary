@@ -91,8 +91,25 @@ marks the session `failed` and returns HTTP 503 with its ID and a generic error.
 ### Stress testing two C++17 solutions
 
 Start the same local API and worker used for sessions. Rebuild the sandbox
-image to include the untraced wrapper. Stress testing and shrinking are
-available through the API only.
+image to include the untraced wrapper. Open the web app, sign in and choose
+**Stress Test**. Use **Load example** to fill all three C++17 programs and
+the size, then choose **Run stress test**. The generator prints size plus
+seed. The solution adds one to the square for inputs of four or more.
+
+| Case | Size | Seed | Input | Solution output | Brute output |
+| --- | --- | --- | --- | --- | --- |
+| Original | 6 | 1 | 7 | 50 | 49 |
+| Smallest found | 1 | 3 | 4 | 17 | 16 |
+
+**Debug this input** opens a normal session with the tested solution,
+the smallest input found and the brute output as the expected output.
+Step through the example to find where `answer` changes from 16 to 17.
+**Back to stress test** returns to both cases and your draft, even when
+the tracer rejects the solution. These stay in memory in the current tab
+until you replace them, reload or log out. Editing the draft leaves the
+last result tied to the submitted code. Run again to test your changes.
+
+#### Stress test API
 
 - `POST /api/stress-tests` takes exactly `code`, `brute`, `generator` and
   `size`. The three source strings must be nonblank and at most 64 KiB

@@ -1,0 +1,38 @@
+header nav { display: flex; gap: 6px }
+header nav button { padding: 9px 14px; border-radius: 8px }
+header nav [aria-current] { background: #184a43; color: #8ff2bd }
+.workspace:has(.stress) { padding: 28px 0 }
+.stress .heading { margin-bottom: 20px }
+.stress-programs, .stress-cases { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.stress .bar { min-height: 46px; padding: 12px 16px }
+.stress textarea { display: block; height: 206px; padding: 12px 16px; font-size: 14px; line-height: 1.55 }
+.stress-actions, .stress-actions label, .stress-actions h2 { display: flex; align-items: center; gap: 12px }
+.stress-actions { flex-wrap: wrap; margin: 16px 0 }
+.stress-actions input { background: white; border: 1px solid var(--line); border-radius: 8px; padding: 9px; width: 110px }
+.stress-actions input:focus { border-color: var(--green); outline: 2px solid #87e7c555 }
+.stress-actions p, .stress > p:not([role]) { color: #4b6761; font-size: 14px }
+.stress .stress-actions button { width: auto; height: 42px; margin-left: auto; padding: 0 16px }
+.stress form { border-bottom: 1px solid var(--line); margin-bottom: 16px }
+.stress h2 { color: #a13c17; font-size: 22px; gap: 8px }
+.stress [role=alert] { margin: 14px 0 }
+.stress pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto }
+.stress-cases { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 12px }
+.comparison h3 { font-size: 16px; margin: 0 }
+.comparison:last-child .bar { background: #e3f6ec; color: var(--green) }
+.comparison dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 14px 0 }
+.comparison dl div { padding: 0 16px }
+.comparison dl div + div { border-left: 1px solid var(--line) }
+.comparison dt { font-size: 13px; color: #4b6761 }
+.comparison dd { margin: 6px 0 0 }
+.comparison pre { font-weight: 600 }
+.comparison dl div:nth-child(2) pre { color: #a13c17 }
+@media (max-width: 920px) {
+  .stress-programs, .stress-cases { grid-template-columns: minmax(0, 1fr) }
+}
+@media (max-width: 650px) {
+  header>div { flex-wrap: wrap; padding: 12px 0 }
+  header nav { order: 1; width: 100% }
+  header nav button { flex: 1; justify-content: center; margin: 0 }
+  .stress .stress-actions button { width: 100%; justify-content: center }
+  .comparison dl div { padding: 0 8px }
+}

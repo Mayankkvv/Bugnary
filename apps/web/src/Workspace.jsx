@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, CodeXml, LoaderCircle, LogOut, Play, TriangleAlert } from 'lucide-react';
+import StressTest from './StressTest.jsx';
 import { request } from './api.js';
 import { active, useSession } from './useSession.js';
 import CodeViewer from './components/CodeViewer.jsx';
@@ -72,6 +73,8 @@ export default function Workspace({ token, expire, logout, brand }) {
   const [editing, setEditing] = useState(true);
   const [index, select] = useState(0);
 
+  const [stress, setStress] = useState(location.pathname === '/stress-tests');
+  const [debugId, setDebugId] = useState(null);
   const [route] = useState(() => location.pathname.match(/^\/sessions\/([^/]+)\/?$/)?.[1]);
   const [opening, setOpening] = useState(Boolean(route));
   const [openError, setOpenError] = useState('');
@@ -101,6 +104,24 @@ export default function Workspace({ token, expire, logout, brand }) {
     return () => controller.abort();
   }, [route, opening, token, expire, start]);
 
+  function switchPage(showStress, sessionId = job?.id || route) {
+    history.replaceState(null, '', showStress ? '/stress-tests' : sessionId ? '/sessions/' + sessionId : '/');
+    setStress(showStress);
+  }
+
+  function openDebug(state, submission) {
+    setDebugId(state.id);
+    setCode(submission.code);
+    setInput(submission.input);
+    setExpected(submission.expected);
+    setError('');
+    setOpenError('');
+    start({ ...state, code: submission.code, site: submission.site });
+    select(0);
+    setEditing(false);
+    switchPage(false, state.id);
+  }
+
   async function submit(event) {
     event.preventDefault();
     setPending(true);
@@ -108,7 +129,7 @@ export default function Workspace({ token, expire, logout, brand }) {
     try {
       const body = { site: job?.site || 'web', language: 'C++17', code, input, ...(expected && { expected }) };
       const state = await request('sessions', { token, body, expire });
-      if (route) history.replaceState(null, '', '/sessions/' + state.id);
+      if (location.pathname.startsWith('/sessions/')) history.replaceState(null, '', '/sessions/' + state.id);
       start({ ...state, code, site: body.site });
       select(0);
       setEditing(false);
@@ -121,11 +142,17 @@ export default function Workspace({ token, expire, logout, brand }) {
 
   return <>
     <header><div>{brand}
+      <nav aria-label="Workspace">
+        <button aria-current={!stress ? 'page' : undefined} onClick={() => switchPage(false)}>Debugger</button>
+        <button aria-current={stress ? 'page' : undefined} disabled={pending || opening}
+          onClick={() => switchPage(true)}>Stress Test</button>
+      </nav>
       <span className={online ? 'online' : 'offline'}>{online ? 'Live' : 'Connecting…'}</span>
       <button onClick={() => logout()}><LogOut /> Log out</button>
     </div></header>
     <main className="workspace">
-      {opening ? <p role="status">Opening session…</p> : openError ?
+      <StressTest visible={stress} token={token} expire={expire} openDebug={openDebug} job={job} />
+      {!stress && (opening ? <p role="status">Opening session…</p> : openError ?
         <section className="panel failure" role="alert">
           <p>{openError}</p>
           <button onClick={() => { setOpenError(''); setOpening(true); }}>Retry</button>
@@ -133,6 +160,8 @@ export default function Workspace({ token, expire, logout, brand }) {
         </section> : <>
       <div className="heading">
         <h1>{editing ? 'New submission' : 'Submission'}</h1>
+        {debugId && debugId === job?.id && !editing &&
+          <button onClick={() => switchPage(true)}>Back to stress test</button>}
         {editing && job?.events && <button disabled={pending} onClick={() => setEditing(false)}>Back to trace</button>}
       </div>
       {!editing && job ? <Result job={job} issue={issue} retry={retry} index={index} token={token} expire={expire}
@@ -158,7 +187,7 @@ export default function Workspace({ token, expire, logout, brand }) {
             </button>
           </aside>
         </form>}
-      </>}
+      </>)}
     </main>
   </>;
 }
