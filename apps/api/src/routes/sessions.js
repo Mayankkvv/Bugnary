@@ -2,8 +2,8 @@ import { json, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { CHUNK_SIZE, createSessionSchema, sessionIdSchema, sliceQuerySchema, traceQuerySchema } from '@bugnary/shared';
 import { backwardSlice, sliceLimits } from '../services/backwardSlice.js';
-import { requireAuth } from '../middleware/auth.js';
-import { Session, TraceChunk } from '@bugnary/shared/models';
+import { accountWrite, requireAuth } from '../middleware/auth.js';
+import { Mistake, Session, TraceChunk } from '@bugnary/shared/models';
 
 export const CREATE_LIMIT = 10;
 
@@ -26,7 +26,7 @@ export function sessionsRouter(secret, enqueue, notify) {
     message: { error: 'Too many session requests' },
   });
 
-  router.post('/', limit, json({ limit: '1mb' }), async (req, res) => {
+  router.post('/', limit, json({ limit: '1mb' }), accountWrite(async (req, res) => {
     const parsed = createSessionSchema.safeParse(req.body);
     if (!parsed.success) {
       const large = parsed.error.issues.some(issue => issue.params?.tooLarge);
@@ -47,7 +47,7 @@ export function sessionsRouter(secret, enqueue, notify) {
       return res.status(503).json({ id: session.id, status: session.status, error: session.error });
     }
     res.status(201).json({ id: session.id, status: session.status });
-  });
+  }));
 
   router.get('/:id', async (req, res) => {
     const id = sessionIdSchema.safeParse(req.params.id);
@@ -64,7 +64,9 @@ export function sessionsRouter(secret, enqueue, notify) {
     const submission = await Session.findOne({ _id: id.data, userId: req.user._id })
       .select('-_id site code input expected status error').lean();
     if (!submission) return res.status(404).json({ error: 'Session not found' });
-    res.set('Cache-Control', 'no-store').json({ id: id.data, ...submission });
+    const mistake = await Mistake.findOne({ sessionId: id.data, userId: req.user._id })
+      .select('-_id sessionId category detectedBy createdAt').lean();
+    res.set('Cache-Control', 'no-store').json({ id: id.data, ...submission, ...(mistake && { mistake }) });
   });
 
   router.get('/:id/trace', async (req, res) => {

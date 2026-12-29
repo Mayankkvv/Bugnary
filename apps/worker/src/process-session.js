@@ -1,5 +1,5 @@
 import { CHUNK_SIZE, MAX_ERROR_LENGTH, sessionIdSchema } from '@bugnary/shared';
-import { Mistake, Session, TraceChunk } from '@bugnary/shared/models';
+import { Mistake, Session, TraceChunk, withAccountWrite } from '@bugnary/shared/models';
 import { runJob } from '../../../sandbox/runner.js';
 
 const failure = 'Session processing failed';
@@ -84,10 +84,13 @@ export async function processSession(job, sandbox = runJob, publish) {
     });
     const final = outcome(result);
     if (session.site === 'leetcode' && final.status === 'done') final.output = result.output.trimEnd();
-    const traceChunkCount = await storeTrace(sessionId, generation, result.trace ?? []);
-    await labelWarning(session, result.trace);
-    await transition({ ...final, traceChunkCount });
+    await withAccountWrite(session.userId, async () => {
+      const traceChunkCount = await storeTrace(sessionId, generation, result.trace ?? []);
+      await labelWarning(session, result.trace);
+      await transition({ ...final, traceChunkCount });
+    });
   } catch {
+    if (!await Session.exists(claim)) return;
     const retry = job.attemptsMade + 1 < (job.opts.attempts ?? 1);
     await transition(retry
       ? { status: 'queued', error: null }

@@ -101,3 +101,12 @@
   .metric strong { font-size: 23px }
   .legend { margin-left: 0 }
 }
+
+.delete-account .profile-line { justify-content: space-between }
+.delete-account .danger { padding: 10px 14px; border-radius: 8px; color: #ac3024; border: 1px solid #e8beb8 }
+.delete-account form { max-width: 580px; margin: 18px 0 0; line-height: 1.5 }
+.delete-account h3 { margin: 0 0 6px; overflow-wrap: anywhere }
+.delete-account label { margin: 16px 0 }
+.delete-account input { display: block; margin-top: 5px; width: 100% }
+.delete-account [role=alert] { margin-bottom: 12px }
+.delete-account form .danger { background: #ac3024; color: white; border-color: #ac3024 }

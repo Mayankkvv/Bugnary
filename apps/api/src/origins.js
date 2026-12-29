@@ -14,7 +14,7 @@ export function browserOrigins(web) {
     if (origin) {
       res.set('Access-Control-Allow-Origin', origin);
       if (req.method === 'OPTIONS') {
-        res.set('Access-Control-Allow-Methods', 'GET, POST');
+        res.set('Access-Control-Allow-Methods', 'GET, POST, DELETE');
         res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
         return res.sendStatus(204);
       }

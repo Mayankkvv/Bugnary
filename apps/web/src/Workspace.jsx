@@ -95,6 +95,7 @@ export default function Workspace({ token, expire, logout, brand }) {
     request('sessions/' + route + '/submission', { token, expire, signal }).then(data => {
       if (signal.aborted) return;
       start(data);
+      setLabel(data.mistake ?? null);
       setCode(data.code);
       setInput(data.input);
       setExpected(data.expected ?? '');
@@ -156,7 +157,7 @@ export default function Workspace({ token, expire, logout, brand }) {
       <button onClick={() => logout()}><LogOut /> Log out</button>
     </div></header>
     <main className="workspace">
-      <Profile visible={page === 'profile'} token={token} expire={expire} />
+      <Profile visible={page === 'profile'} token={token} expire={expire} logout={logout} />
       <StressTest visible={page === 'stress'} token={token} expire={expire} openDebug={openDebug} job={job} />
       {page === 'debugger' && (opening ? <p role="status">Opening session…</p> : openError ?
         <section className="panel failure" role="alert">

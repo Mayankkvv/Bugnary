@@ -2,13 +2,14 @@ import { browserOrigins, localWeb } from './origins.js';
 import express from 'express';
 import { HEALTH_PATH } from '@bugnary/shared';
 import { codeforcesRouter } from './routes/codeforces.js';
+import { accountRouter } from './routes/account.js';
 import { authRouter } from './routes/auth.js';
 import { stressTestsRouter } from './routes/stressTests.js';
 import { mistakesRouter } from './routes/mistakes.js';
 import { profileRouter } from './routes/profile.js';
 import { sessionsRouter } from './routes/sessions.js';
 
-export function createApp(jwtSecret, { enqueue, enqueueStress, enqueueImport } = {}, notify, web = localWeb) {
+export function createApp(jwtSecret, { enqueue, enqueueStress, enqueueImport, queue } = {}, notify, web = localWeb, disconnect) {
   const app = express();
   app.use(browserOrigins(web));
   app.disable('x-powered-by');
@@ -20,6 +21,7 @@ export function createApp(jwtSecret, { enqueue, enqueueStress, enqueueImport } =
     res.json({ status: 'ok' });
   });
 
+  app.use('/api/account', accountRouter(jwtSecret, queue, disconnect));
   app.use('/api/auth', authRouter(jwtSecret));
   app.use('/api/mistakes', mistakesRouter(jwtSecret));
   app.use('/api/profile', profileRouter(jwtSecret));

@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import { User } from '../models/User.js';
+import { User, withAccountWrite } from '@bugnary/shared/models';
 
 export async function authenticate(token, secret) {
   if (typeof token !== 'string') return null;
@@ -11,7 +11,7 @@ export async function authenticate(token, secret) {
     return null;
   }
   if (!Number.isInteger(claims.exp) || !mongoose.isObjectIdOrHexString(claims.sub)) return null;
-  const user = await User.findById(claims.sub);
+  const user = await User.findOne({ _id: claims.sub, deleting: { $ne: true } });
   return user && { user, expires: claims.exp * 1000 };
 }
 
@@ -22,5 +22,12 @@ export function requireAuth(secret) {
     if (!account) return res.status(401).json({ error: 'Unauthorized' });
     req.user = account.user;
     next();
+  };
+}
+
+export function accountWrite(handler) {
+  return async (req, res) => {
+    const allowed = await withAccountWrite(req.user._id, () => handler(req, res));
+    if (!allowed) res.status(401).json({ error: 'Unauthorized' });
   };
 }

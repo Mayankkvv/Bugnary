@@ -136,3 +136,24 @@ test('a label can be corrected after an error without losing the chosen category
   await waitFor(() => expect(onSave).toHaveBeenCalledWith(label));
   expect(JSON.parse(fetch.mock.calls.at(-1)[1].body)).toEqual(label);
 });
+
+test('account deletion needs confirmation and clears only this account’s pending import', async () => {
+  const logout = vi.fn();
+  render(<Profile {...props} logout={logout} />);
+  await screen.findByText('Delete account');
+  click('Delete account');
+  expect(screen.getByText(/cannot be undone/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Permanently delete my account' }).disabled).toBe(true);
+  click('Cancel');
+  expect(screen.queryByLabelText('Current password')).toBeNull();
+  click('Delete account');
+  sessionStorage.setItem('bugnary.import.test', 'job');
+  sessionStorage.setItem('bugnary.import.other', 'unrelated');
+  handlers['/api/account'] = () => new Response(null, { status: 204 });
+  fireEvent.change(screen.getByLabelText('Current password'), { target: { value: 'sample-only' } });
+  click('Permanently delete my account');
+  await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
+  expect(fetch.mock.calls.at(-1)[1]).toMatchObject({ method: 'DELETE', body: '{"password":"sample-only"}' });
+  expect(sessionStorage.getItem('bugnary.import.test')).toBeNull();
+  expect(sessionStorage.getItem('bugnary.import.other')).toBe('unrelated');
+});

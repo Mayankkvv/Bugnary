@@ -133,9 +133,29 @@ tests use synthetic history and never send handles to Codeforces.
   LeetCode history is partial. Small samples show “not enough data”.
 - In the debugger, choose **Add or correct mistake** on a finished session
   and select **Save label**. Choose a different category and save again to
-  replace the label. The confirmation stays with the current session while
-  navigating in the tab. Reopening the URL shows the add-or-correct form.
-  Corrections count in the original label period.
+  replace the label. Reopening a session restores its saved label, including
+  automatic labels. Corrections count in the original label period.
+
+### Deleting a Bugnary account
+
+In **Profile**, select **Delete account**. Check the email, enter the current
+password and choose **Permanently delete my account**. Cancel closes the
+form without sending a request. Successful deletion signs you out and
+invalidates existing tokens. This is permanent. It leaves your Codeforces
+account and the shared problem catalog intact.
+
+`DELETE /api/account` requires a bearer token and a JSON body containing
+only `password`. The server uses the token's account, checks the password
+again and returns HTTP 204 on success. Incorrect passwords return 403.
+The endpoint limits confirmation attempts to five per minute per account.
+
+Deletion removes the user, sessions, trace chunks, stress tests, imports,
+submissions, mistakes, revisions and their queued jobs. A running sandbox
+may finish under its existing limits. The worker discards late results and
+removes the locked job after it finishes. The API waits for admitted writes
+to finish before cleanup. MongoDB and Redis do not share a transaction.
+If cleanup returns 409 or 503, check the service status before trying again.
+Tests use isolated databases, queues and disposable accounts.
 
 ### Private profile statistics
 
@@ -192,7 +212,9 @@ Send `POST /api/mistakes` with the ID of a session you own and one category.
 { "sessionId": "507f1f77bcf86cd799439011", "category": "off_by_one" }
 ```
 
-The API returns the saved label with HTTP 200. A missing or foreign session
+The API returns the saved label with HTTP 200. The owner-only
+`GET /api/sessions/:id/submission` response includes `mistake` when a
+label exists, with its session ID, category, origin and creation date. A missing or foreign session
 returns 404. Only the following categories are valid.
 
 - `off_by_one`, `overflow`, `out_of_bounds`, `uninitialised`, `wrong_transition`

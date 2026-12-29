@@ -31,7 +31,7 @@ export function authRouter(secret) {
     const input = loginSchema.safeParse(req.body);
     if (!input.success) return res.status(400).json({ error: 'Invalid login' });
     const { email, password } = input.data;
-    const user = await User.findOne({ email }).select('+passwordHash');
+    const user = await User.findOne({ email, deleting: { $ne: true } }).select('+passwordHash');
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }

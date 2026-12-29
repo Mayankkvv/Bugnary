@@ -14,8 +14,10 @@ test('profile imports history, filters local activity and corrects a debug label
   await page.goto(site);
   await click('Create account');
   await page.getByLabel('Name', { exact: true }).fill('Profile tester');
-  await page.getByLabel('Email address').fill(randomUUID() + '@example.org');
-  await page.getByLabel('Password', { exact: true }).fill(randomUUID());
+  const email = randomUUID() + '@example.org';
+  const password = randomUUID();
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await click('Create account');
   const statsRequest = page.waitForRequest(req => new URL(req.url()).pathname === '/api/profile/stats');
   await click('Profile');
@@ -49,7 +51,9 @@ test('profile imports history, filters local activity and corrects a debug label
   await expect(page.locator('.revisions tbody tr')).toHaveCount(90);
   await click('Debugger');
   await page.getByLabel('Source code').fill('int main() { int x = 1; x = x + 2; }');
+  const posted = page.waitForResponse(res => new URL(res.url()).pathname === '/api/sessions' && res.status() === 201);
   await click('Run code');
+  const { id } = await (await posted).json();
   await expect(page.getByRole('slider')).toBeVisible({ timeout: 60000 });
   const select = page.getByLabel('Mistake label');
   await select.selectOption('off_by_one');
@@ -57,6 +61,9 @@ test('profile imports history, filters local activity and corrects a debug label
   await expect(page.getByRole('button', { name: 'Label saved' })).toBeVisible();
   await select.selectOption('wrong_base_case');
   await click('Save label');
+  await expect(page.getByRole('button', { name: 'Label saved' })).toBeVisible();
+  await page.goto(site + '/sessions/' + id);
+  await expect(select).toHaveValue('wrong_base_case');
   await expect(page.getByRole('button', { name: 'Label saved' })).toBeVisible();
   await capture('mistake-label');
 
@@ -74,4 +81,21 @@ test('profile imports history, filters local activity and corrects a debug label
   await expect(page.locator('.revisions tbody tr')).toHaveCount(90);
   expect(await page.locator('.revisions .profile-scroll').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await capture('profile-mobile');
+
+  // Only confirm deletion for the random account created in this isolated fixture.
+  await click('Delete account');
+  await expect(page.getByRole('heading', { name: 'Permanently delete ' + email + '?' })).toBeVisible();
+  const confirm = page.getByRole('button', { name: 'Permanently delete my account' });
+  await expect(confirm).toBeDisabled();
+  await click('Cancel');
+  await click('Delete account');
+  await page.getByLabel('Current password').fill(randomUUID());
+  await confirm.click();
+  await expect(page.getByText('Incorrect password.')).toBeVisible();
+  await page.getByLabel('Current password').fill(password);
+  const deleted = page.waitForResponse(res => new URL(res.url()).pathname === '/api/account' && res.request().method() === 'DELETE');
+  await confirm.click();
+  expect((await deleted).status()).toBe(204);
+  await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('bugnary.token') === null)).toBe(true);
 });

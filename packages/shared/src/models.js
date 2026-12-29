@@ -116,3 +116,34 @@ const revisionSchema = new mongoose.Schema({
 revisionSchema.index({ userId: 1, problemId: 1 }, { unique: true });
 revisionSchema.index({ userId: 1, dueAt: 1 });
 export const Revision = mongoose.model('Revision', revisionSchema);
+
+const userSchema = new mongoose.Schema({
+  deleting: { type: Boolean, default: false },
+  activeWrites: { type: Number, default: 0 },
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  passwordHash: { type: String, required: true, select: false },
+  name: { type: String, required: true, trim: true },
+  codeforcesHandle: { type: String, trim: true },
+  createdAt: { type: Date, default: Date.now, immutable: true },
+});
+
+// Newly created documents still contain the hash even with select: false.
+userSchema.methods.toJSON = function () {
+  const { id, email, name, codeforcesHandle, createdAt } = this;
+  return { id, email, name, codeforcesHandle, createdAt };
+};
+
+export const User = mongoose.model('User', userSchema);
+
+// The API and worker share this admission check on the same MongoDB document.
+// Never hold a write claim while waiting for Codeforces or the sandbox.
+export async function withAccountWrite(userId, write) {
+  const claim = await User.updateOne({ _id: userId, deleting: { $ne: true } }, { $inc: { activeWrites: 1 } });
+  if (!claim.matchedCount) return false;
+  try {
+    await write();
+    return true;
+  } finally {
+    await User.updateOne({ _id: userId }, { $inc: { activeWrites: -1 } });
+  }
+}

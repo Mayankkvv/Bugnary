@@ -1,6 +1,6 @@
-export async function request(path, { token, body, signal, expire, chunk } = {}) {
+export async function request(path, { token, body, signal, expire, chunk, method } = {}) {
   const res = await fetch('/api/' + path, {
-    method: body ? 'POST' : 'GET',
+    method: method ?? (body ? 'POST' : 'GET'),
     headers: {
       ...(token && { Authorization: 'Bearer ' + token }),
       ...(body && { 'Content-Type': 'application/json' }),
@@ -10,6 +10,7 @@ export async function request(path, { token, body, signal, expire, chunk } = {})
   });
   if (res.status === 401 && token) expire();
   if (chunk && res.status === 404) return null;
+  if (res.status === 204) return;
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) {
     const fallback = res.status === 429 ? 'Too many submissions. Try again in a minute.'

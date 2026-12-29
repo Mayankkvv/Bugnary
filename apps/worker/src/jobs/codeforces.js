@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { statusPage } from '@bugnary/shared';
-import { CodeforcesImport, Problem, Submission } from '@bugnary/shared/models';
+import { CodeforcesImport, Problem, Submission, withAccountWrite } from '@bugnary/shared/models';
 
 const site = 'codeforces';
 const source = 'cf_api';
@@ -104,13 +104,16 @@ export async function processImport(job, readPage, count = pageSize) {
       const fresh = rows.filter(row => row.id < oldest);
       if (!fresh.length && rows.length === count) throw new ImportError('pagination_stalled');
       if (fresh.length) {
-        const result = await savePage(task.userId, fresh);
+        const saved = await withAccountWrite(task.userId, async () => {
+          const result = await savePage(task.userId, fresh);
+          task.pages++;
+          task.processed += fresh.length;
+          task.inserted += result.upsertedCount;
+          task.updated += result.modifiedCount;
+          await task.save();
+        });
+        if (!saved) return;
         oldest = fresh.at(-1).id;
-        task.pages++;
-        task.processed += fresh.length;
-        task.inserted += result.upsertedCount;
-        task.updated += result.modifiedCount;
-        await task.save();
       }
       if (rows.length < count) break;
     }

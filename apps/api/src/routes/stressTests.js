@@ -2,7 +2,7 @@ import { json, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { sessionIdSchema, stressTestSchema } from '@bugnary/shared';
 import { StressTest } from '@bugnary/shared/models';
-import { requireAuth } from '../middleware/auth.js';
+import { accountWrite, requireAuth } from '../middleware/auth.js';
 
 export const STRESS_CREATE_LIMIT = 5;
 
@@ -15,7 +15,7 @@ export function stressTestsRouter(secret, enqueue) {
     message: { error: 'Too many stress tests. Try again in a minute.' },
   });
 
-  router.post('/', limit, json({ limit: '1mb' }), async (req, res) => {
+  router.post('/', limit, json({ limit: '1mb' }), accountWrite(async (req, res) => {
     const parsed = stressTestSchema.safeParse(req.body);
     if (!parsed.success) {
       const large = parsed.error.issues.some(issue => issue.params?.tooLarge);
@@ -32,7 +32,7 @@ export function stressTestsRouter(secret, enqueue) {
       return res.status(503).json({ id: test.id, error: message });
     }
     res.status(201).json({ id: test.id, status: test.status });
-  });
+  }));
 
   router.get('/:id', async (req, res) => {
     const id = sessionIdSchema.safeParse(req.params.id);

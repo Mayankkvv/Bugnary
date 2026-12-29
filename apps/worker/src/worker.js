@@ -3,7 +3,7 @@ import { Worker } from 'bullmq';
 import mongoose from 'mongoose';
 import { Redis } from 'ioredis';
 import { LOCAL_REDIS_URL, SESSION_QUEUE, statusChannel } from '@bugnary/shared';
-import { Session, TraceChunk, StressTest, Problem, Submission, CodeforcesImport, Mistake } from '@bugnary/shared/models';
+import { Session, TraceChunk, StressTest, Problem, Submission, CodeforcesImport, Mistake, User } from '@bugnary/shared/models';
 import { failImport, processImport, statusClient } from './jobs/codeforces.js';
 import { failStress, processStress } from './jobs/stressTestWorker.js';
 import { markExhausted, processSession } from './process-session.js';
@@ -30,6 +30,16 @@ export async function createWorker({ url = LOCAL_REDIS_URL, name = SESSION_QUEUE
   });
   worker.on('error', () => console.error('Session worker unavailable'));
   worker.once('closed', () => publisher.disconnect());
+  // BullMQ cannot remove a locked job. Discard its ID once the lock is released.
+  async function removeDeletedJob(job) {
+    if (!job) return;
+    const model = job.name === 'stress' ? StressTest : job.name === 'codeforces' ? CodeforcesImport : Session;
+    const parent = await model.findById(job.id).select('userId').lean();
+    if (!parent || !await User.exists({ _id: parent.userId, deleting: { $ne: true } })) await job.remove();
+  }
+  for (const event of ['completed', 'failed']) {
+    worker.on(event, job => removeDeletedJob(job).catch(() => console.error('Could not clean up job ID')));
+  }
   worker.on('failed', job => {
     const finalize = job?.name === 'codeforces' ? failImport(job)
       : job?.name === 'stress' ? failStress(job) : markExhausted(job, publish);

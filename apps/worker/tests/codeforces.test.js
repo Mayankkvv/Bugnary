@@ -150,7 +150,9 @@ test('queue failure is recorded and simultaneous imports for one account are ref
 });
 
 test('500-row pages tolerate new submissions shifting the boundary', async () => {
-  const userId = new mongoose.Types.ObjectId();
+  const { _id: userId } = await User.create({
+    name: 'Large', email: 'large@example.org', passwordHash: randomUUID(),
+  });
   const task = await CodeforcesImport.create({ userId, handle: 'fake_large' });
   const makeRows = (start, length) => Array.from({ length }, (_, i) => ({
     ...fixture.first.result[0], id: start - i,

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { handleSchema, sessionIdSchema } from '@bugnary/shared';
 import { CodeforcesImport } from '@bugnary/shared/models';
-import { requireAuth } from '../middleware/auth.js';
+import { accountWrite, requireAuth } from '../middleware/auth.js';
 
 export function codeforcesRouter(secret, enqueue) {
   const router = Router();
@@ -13,7 +13,7 @@ export function codeforcesRouter(secret, enqueue) {
     message: { error: 'Too many imports. Try again in a minute.' },
   });
 
-  router.post('/', limit, async (req, res) => {
+  router.post('/', limit, accountWrite(async (req, res) => {
     const handle = handleSchema.safeParse(req.user.codeforcesHandle);
     if (!handle.success) return res.status(400).json({ error: 'Save a valid Codeforces handle first' });
     let task;
@@ -31,7 +31,7 @@ export function codeforcesRouter(secret, enqueue) {
       return res.status(503).json({ id: task.id, error: 'Import queue unavailable' });
     }
     res.status(202).json({ id: task.id, status: 'queued' });
-  });
+  }));
 
   router.get('/:id', async (req, res) => {
     const id = sessionIdSchema.safeParse(req.params.id);

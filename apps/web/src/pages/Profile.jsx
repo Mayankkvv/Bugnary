@@ -5,6 +5,7 @@ import {
 import { request } from '../api.js';
 import { categoryName } from '../components/MistakeLabel.jsx';
 import ActivityHeatmap from './ActivityHeatmap.jsx';
+import DeleteAccount from './DeleteAccount.jsx';
 import CodeforcesImport from './CodeforcesImport.jsx';
 import './profile.css';
 
@@ -132,7 +133,7 @@ function Revisions({ resource }) {
   </section>;
 }
 
-export default function Profile({ visible, token, expire }) {
+export default function Profile({ visible, token, expire, logout }) {
   const [filters, setFilters] = useState(initialFilters);
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion(n => n + 1), []);
@@ -160,5 +161,6 @@ export default function Profile({ visible, token, expire }) {
     {!valid ? <p role="alert">Choose both dates with From on or before To.</p>
       : stats.data ? <Stats data={stats.data} /> : <Feedback resource={stats} name="statistics" />}
     <Revisions resource={queue} />
+    {account.data && <DeleteAccount user={account.data.user} token={token} expire={expire} logout={logout} />}
   </div>;
 }
