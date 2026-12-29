@@ -1,4 +1,5 @@
 import { STRESS_STATES } from './schemas/stressTest.js';
+import { MISTAKE_CATEGORIES } from './schemas/mistake.js';
 import mongoose from 'mongoose';
 import { SESSION_SITES, SESSION_STATES, MAX_ERROR_LENGTH } from './schemas/session.js';
 
@@ -93,3 +94,25 @@ importSchema.index({ userId: 1 }, {
   unique: true, partialFilterExpression: { status: { $in: ['queued', 'running'] } },
 });
 export const CodeforcesImport = mongoose.model('CodeforcesImport', importSchema);
+
+const mistakeSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },
+  problemId: String, // Sessions can carry a site-specific ID or have no problem attached.
+  category: { type: String, enum: MISTAKE_CATEGORIES, required: true },
+  detectedBy: { type: String, enum: ['auto', 'user'], required: true },
+  createdAt: { type: Date, default: Date.now, immutable: true },
+});
+mistakeSchema.index({ userId: 1, sessionId: 1 }, { unique: true });
+mistakeSchema.index({ userId: 1, createdAt: 1 });
+export const Mistake = mongoose.model('Mistake', mistakeSchema);
+
+const revisionSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  problemId: { type: mongoose.Schema.Types.ObjectId, ref: 'Problem', required: true },
+  dueAt: { type: Date, required: true },
+  stage: { type: Number, enum: [1, 2, 3], required: true },
+});
+revisionSchema.index({ userId: 1, problemId: 1 }, { unique: true });
+revisionSchema.index({ userId: 1, dueAt: 1 });
+export const Revision = mongoose.model('Revision', revisionSchema);

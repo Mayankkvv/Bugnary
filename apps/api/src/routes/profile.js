@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/auth.js';
+import { dueRevisions } from '../services/revisions.js';
 import { profileStats, periodStart } from '../services/analyticsService.js';
 
 const date = z.iso.date().refine(value => !value.startsWith('0000'));
@@ -13,6 +14,12 @@ const statsQuery = z.strictObject({
 
 export function profileRouter(secret) {
   const router = Router();
+  router.get('/revisions', requireAuth(secret), async (req, res) => {
+    if (Object.keys(req.query).length) return res.status(400).json({ error: 'Unexpected query parameters' });
+    const revisions = await dueRevisions(req.user._id);
+    res.set('Cache-Control', 'private, no-store').json({ revisions });
+  });
+
   router.get('/stats', requireAuth(secret), async (req, res) => {
     const parsed = statsQuery.safeParse(req.query);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid stats query' });

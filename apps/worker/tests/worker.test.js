@@ -10,7 +10,7 @@ import { io } from 'socket.io-client';
 import { once } from 'node:events';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { CHUNK_SIZE, LOCAL_REDIS_URL, MAX_ERROR_LENGTH } from '@bugnary/shared';
-import { Session, TraceChunk } from '@bugnary/shared/models';
+import { Mistake, Session, TraceChunk } from '@bugnary/shared/models';
 import { createApiServer } from '../../api/src/socket.js';
 import { User } from '../../api/src/models/User.js';
 import { createSessionQueue } from '../../api/src/queues/sessions.js';
@@ -202,10 +202,12 @@ test.each([
   const result = await finish(id, status);
   if (status === 'runtime_error') {
     expect(result.error).toContain('out_of_bounds');
+    expect(await Mistake.findOne({ sessionId: id })).toMatchObject({ category: 'out_of_bounds', detectedBy: 'auto' });
     const trace = await get(id, '/trace?chunk=0').expect(200);
     expect(trace.body.events.at(-1).type).toBe('warning');
   } else {
     await get(id, '/trace').expect(404);
+    expect(await Mistake.exists({ sessionId: id })).toBeNull();
   }
 }, 70000);
 
@@ -461,4 +463,40 @@ test('a shared deadline during the last program of a probe discards the partial 
       shrinkStop: 'total_timeout', shrinkAttempts: 1, shrinkErrors: 0 });
     expect(executions).toBe(6);
   } finally { spy.mockRestore(); }
+});
+
+test.each([
+  ['signed_overflow', 'overflow'],
+  ['uninitialized_read', 'uninitialised'],
+  ['division_by_zero', null],
+])('only proven warning categories are labelled for %s', async (sample, category) => {
+  const source = await readFile(new URL('../../../tests/bugs/' + sample + '.cpp', import.meta.url), 'utf8');
+  const id = await submit(source, '');
+  const result = await finish(id, 'runtime_error');
+  expect(result.error).toContain(sample);
+  const labels = await Mistake.find({ sessionId: id }).lean();
+  if (category) expect(labels).toMatchObject([{ category, detectedBy: 'auto' }]);
+  else expect(labels).toHaveLength(0);
+}, 70000);
+
+test('a warning name in a write or error message proves nothing', async () => {
+  sandbox.mockResolvedValueOnce({ status: 'runtime_error', error: 'signed_overflow', trace: [
+    { type: 'write', value: 'out_of_bounds', line: 1 },
+    { type: 'warning', value: 'recursion_depth', line: 2 },
+  ] });
+  const id = await submit(code, '');
+  await finish(id, 'runtime_error');
+  expect(await Mistake.exists({ sessionId: id })).toBeNull();
+});
+
+test('a user label saved while running wins over the tracer', async () => {
+  sandbox.mockImplementationOnce(async () => {
+    const session = await Session.findOne({ status: 'compiling', code });
+    await api.post('/api/mistakes').set('Authorization', owner)
+      .send({ sessionId: session.id, category: 'off_by_one' }).expect(200);
+    return { status: 'runtime_error', trace: [{ type: 'warning', value: 'out_of_bounds', line: 1 }] };
+  });
+  const id = await submit(code, '');
+  await finish(id, 'runtime_error');
+  expect(await Mistake.find({ sessionId: id })).toMatchObject([{ category: 'off_by_one', detectedBy: 'user' }]);
 });

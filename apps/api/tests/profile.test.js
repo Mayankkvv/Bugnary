@@ -3,7 +3,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { CodeforcesImport, Problem, Submission } from '@bugnary/shared/models';
+import { dueRevisions } from '../src/services/revisions.js';
+import { CodeforcesImport, Mistake, Problem, Revision, Session, Submission } from '@bugnary/shared/models';
 import { createApp } from '../src/app.js';
 import { User } from '../src/models/User.js';
 
@@ -30,7 +31,8 @@ beforeAll(async () => {
 }, 10000);
 
 beforeEach(async () => {
-  await Submission.deleteMany({ userId: { $in: [owner._id, other._id] } });
+  const filter = { userId: { $in: [owner._id, other._id] } };
+  await Promise.all([Submission, Mistake, Revision, Session].map(model => model.deleteMany(filter)));
 });
 
 afterAll(async () => {
@@ -83,6 +85,7 @@ test('rates, ranked distinct topics, median elapsed seconds and unique solves ma
   const result = await get(query).expect(200);
   expect(result.headers['cache-control']).toContain('no-store');
   expect(result.body).toEqual({
+    mistakesByPeriod: [],
     ...query, submissions: 22, accepted: 9, acceptanceRate: 9 / 22,
     submissionsByPeriod: [{ start: '2024-12-30', count: 22 }],
     weakTopics: [
@@ -101,6 +104,7 @@ test('rates, ranked distinct topics, median elapsed seconds and unique solves ma
 test('a new account has empty activity and no inferred rates', async () => {
   const { body } = await get({ range: 'month', to: '2024-02-29' }, other).expect(200);
   expect(body).toEqual({
+    mistakesByPeriod: [],
     range: 'month', timeZone: 'UTC', from: '2024-02-01', to: '2024-02-29',
     submissions: 0, accepted: 0, acceptanceRate: 'not enough data',
     submissionsByPeriod: [], weakTopics: 'not enough data',
@@ -116,6 +120,7 @@ test('five judged submissions qualify for a rate and simultaneous attempts use n
     attempt(12, 'AC'), attempt(13, 'TIME_LIMIT_EXCEEDED'), attempt(8, 'SUBMITTED'), attempt(14, 'SKIPPED')]);
   const { body } = await get({ range: 'week', from: day, to: day }).expect(200);
   expect(body).toEqual({
+    mistakesByPeriod: [],
     range: 'week', timeZone: 'UTC', from: day, to: day,
     submissions: 5, accepted: 3, acceptanceRate: 0.6,
     submissionsByPeriod: [{ start: '2024-12-30', count: 5 }], weakTopics: 'not enough data',
@@ -184,4 +189,93 @@ test('rejects malformed or reversed windows, invalid zones and unsupported group
     { from: '2025-01-03', to: '2025-01-02' }, { timeZone: 'Not/AZone' }, { timeZone: '+02:00' }]) {
     await get(query).expect(400);
   }
+});
+
+const mistakes = '/api/mistakes';
+const revisions = '/api/profile/revisions';
+
+async function makeSession(user = owner) {
+  return Session.create({ userId: user._id, site: 'web', language: 'C++17', code: 'int main(){}', input: '', problemId: '42/A' });
+}
+
+test('mistake labels require an owned session and only allow spec categories', async () => {
+  const { id: sessionId } = await makeSession();
+  const body = { sessionId, category: 'off_by_one' };
+  await api.post(mistakes).send(body).expect(401);
+  await api.post(mistakes).set('Authorization', token(other)).send(body).expect(404);
+  for (const input of [{ sessionId: 'bad' }, { category: 'division_by_zero' }, { detectedBy: 'auto' },
+    { userId: other.id }, { problemId: 'spoofed' }, { category: 'uninitialized' }]) {
+    await api.post(mistakes).set('Authorization', token(owner)).send({ ...body, ...input }).expect(400);
+  }
+  expect(await Mistake.countDocuments()).toBe(0);
+  const submit = () => api.post(mistakes).set('Authorization', token(owner)).send(body).expect(200);
+  const [first, duplicate] = await Promise.all([submit(), submit()]);
+  expect(first.body).toMatchObject({ ...body, detectedBy: 'user', problemId: '42/A' });
+  expect(duplicate.body).toEqual(first.body);
+  expect(await Mistake.countDocuments()).toBe(1);
+});
+
+test('corrections replace the original category in its local period without leaking other accounts', async () => {
+  const sessions = await Promise.all([makeSession(), makeSession(), makeSession(), makeSession(other)]);
+  const dates = ['2024-12-29T18:29:59Z', '2024-12-29T18:30:00Z', '2024-12-31T18:30:00Z', '2024-12-31T18:30:00Z'];
+  await Mistake.insertMany(sessions.map((session, i) => ({
+    sessionId: session._id, userId: session.userId, problemId: session.problemId,
+    category: 'overflow', detectedBy: 'auto', createdAt: new Date(dates[i]),
+  })));
+  const correction = { sessionId: sessions[1].id, category: 'wrong_base_case' };
+  const result = await api.post(mistakes).set('Authorization', token(owner)).send(correction).expect(200);
+  expect(result.body).toEqual({ ...correction, detectedBy: 'user', problemId: '42/A', createdAt: '2024-12-29T18:30:00.000Z' });
+  const query = { timeZone: 'Asia/Kolkata', from: '2024-12-29', to: '2025-01-01' };
+  expect((await get(query)).body.mistakesByPeriod).toEqual([
+    { start: '2024-12-23', counts: { overflow: 1 } },
+    { start: '2024-12-30', counts: { wrong_base_case: 1, overflow: 1 } },
+  ]);
+  expect((await get({ ...query, range: 'year', from: '2024-12-30' })).body.mistakesByPeriod).toEqual([
+    { start: '2024-01-01', counts: { wrong_base_case: 1 } },
+    { start: '2025-01-01', counts: { overflow: 1 } },
+  ]);
+  expect((await get({ ...query, range: 'month' }, other)).body.mistakesByPeriod)
+    .toEqual([{ start: '2025-01-01', counts: { overflow: 1 } }]);
+});
+
+test('one acceptance per due milestone, exact UTC boundaries and completion across leap day', async () => {
+  const wrong = '2024-02-27T09:00:00.000Z';
+  await Submission.insertMany([row(0, 'WRONG_ANSWER', wrong), row(0, 'OK', '2024-03-01T08:59:59.999Z')]);
+  const due = date => dueRevisions(owner._id, new Date(date));
+  for (const [stage, day] of [[1, '01'], [2, '05'], [3, '19']]) {
+    const date = '2024-03-' + day + 'T09:00:00.000Z';
+    expect(await due(Date.parse(date) - 1)).toEqual([]);
+    expect(await due(date)).toMatchObject([{ stage, dueAt: new Date(date), problem: { externalId: '0' } }]);
+    await Submission.create(row(0, 'OK', date));
+    expect(await due(date)).toEqual([]);
+  }
+  expect(await Revision.countDocuments()).toBe(0);
+});
+
+test('due list is private, ordered and stable across duplicate reads, resets and changed verdicts', async () => {
+  const wrong = await Submission.create(row(0, 'WRONG_ANSWER', '2024-12-30'));
+  await Submission.insertMany([
+    row(0, 'PENDING', '2025-01-01'), row(0, 'SKIPPED', '2025-01-02'),
+    row(1, 'TIME_LIMIT_EXCEEDED', '2024-12-28'), row(2, 'TESTING', '2024-12-27'),
+    row(3, 'WRONG_ANSWER', '2024-12-30', other),
+  ]);
+  await api.get(revisions).expect(401);
+  const list = user => api.get(revisions).set('Authorization', token(user));
+  await list(owner).query({ userId: other.id }).expect(400);
+  const result = await list(owner).expect(200);
+  expect(result.headers['cache-control']).toContain('no-store');
+  expect(result.body.revisions).toMatchObject([
+    { stage: 1, dueAt: '2024-12-31T00:00:00.000Z', problem: { externalId: '1' } },
+    { stage: 1, dueAt: '2025-01-02T00:00:00.000Z', problem: { externalId: '0' } },
+  ]);
+  expect((await list(other)).body.revisions).toMatchObject([{ problem: { externalId: '3' } }]);
+  expect((await list(owner)).body).toEqual(result.body);
+  expect(await Revision.countDocuments({ userId: owner._id })).toBe(2);
+  await Submission.insertMany([row(1, 'OK', '2025-02-01'), row(1, 'WRONG_ANSWER', '2025-02-02')]);
+  wrong.verdict = 'OK';
+  await wrong.save();
+  expect((await list(owner)).body.revisions).toMatchObject([
+    { stage: 1, dueAt: '2025-02-05T00:00:00.000Z', problem: { externalId: '1' } },
+  ]);
+  expect(await Revision.countDocuments({ userId: other._id })).toBe(1);
 });

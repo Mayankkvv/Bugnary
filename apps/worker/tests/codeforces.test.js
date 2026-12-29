@@ -76,12 +76,17 @@ test('queued imports use only the saved handle and update pending verdicts in pl
   expect(first.verdict).toBe('PENDING');
   expect(first.problemId.equals(problem._id)).toBe(true);
   expect(first.submittedAt.toISOString()).toBe('2024-01-01T00:00:00.000Z');
+  const revisions = async () => (await api.get('/api/profile/revisions').set('Authorization', token).expect(200)).body.revisions;
+  expect(await revisions()).toEqual([]);
   const final = structuredClone(fixture.first);
   final.result[0].verdict = 'OK';
   final.result[1].verdict = 'WRONG_ANSWER';
   expect(await run(final)).toMatchObject({ status: 'done', inserted: 0, updated: 2 });
   expect((await Submission.findById(first._id)).verdict).toBe('OK');
+  const before = await revisions();
+  expect(before).toMatchObject([{ stage: 1, dueAt: '2024-01-03T23:58:20.000Z', problem: { externalId: '42/A' } }]);
   expect(await run(final)).toMatchObject({ status: 'done', inserted: 0, updated: 0 });
+  expect(await revisions()).toEqual(before);
   expect(await Submission.countDocuments({ userId: owner._id })).toBe(2);
   expect(await Problem.countDocuments({ externalId: '42/A' })).toBe(1);
   await expect(Problem.create({ site: 'codeforces', externalId: '42/A', title: 'Duplicate' }))

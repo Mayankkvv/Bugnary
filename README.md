@@ -154,6 +154,51 @@ Invoke-RestMethod $url -Headers $headers | ConvertTo-Json -Depth 6
   judged submissions, for the median below five fixes, and for the topic
   list when no topic qualifies. Results reflect recorded history only.
 
+### Mistakes and revisions
+
+These routes require a bearer token and use the signed-in user's records.
+
+Send `POST /api/mistakes` with the ID of a session you own and one category.
+
+```json
+{ "sessionId": "507f1f77bcf86cd799439011", "category": "off_by_one" }
+```
+
+The API returns the saved label with HTTP 200. A missing or foreign session
+returns 404. Only the following categories are valid.
+
+- `off_by_one`, `overflow`, `out_of_bounds`, `uninitialised`, `wrong_transition`
+- `wrong_base_case`, `missed_edge_case`, `state_not_reset`, `too_slow`, `other`
+
+Each session has at most one label. The worker maps only the tracer warnings
+`signed_overflow`, `out_of_bounds` and `uninitialized_read` to `overflow`,
+`out_of_bounds` and `uninitialised` respectively. It never infers a category
+from output, a timeout or an error message. A user label takes precedence.
+Corrections retain the original label date and replace the previous count.
+
+`GET /api/profile/stats` includes `mistakesByPeriod` using the same local dates,
+Monday weeks and range as submission counts. Omitted categories have zero
+labels. For example, a weekly entry can look like this.
+
+```json
+{ "start": "2024-12-30", "counts": { "wrong_base_case": 1, "overflow": 1 } }
+```
+
+`GET /api/profile/revisions` returns `{ "revisions": [] }` when nothing is due.
+Each due entry includes `problem`, `stage` and UTC `dueAt`, earliest first.
+
+1. The latest judged non-accepted submission starts stage 1. The due dates
+   are 3, 7 and 21 elapsed days from that submission, each day lasting 24 hours.
+2. Each acceptance at or after the current due time clears one stage. Early
+   acceptances leave it unchanged. A late acceptance may leave the next
+   milestone already due. Clearing stage 3 removes the problem.
+3. Another wrong attempt restarts stage 1. Pending and skipped submissions
+   are ignored. A session label alone does not create a judged submission.
+
+The API refreshes the saved schedule from recorded submission history on
+each read. This covers earlier imports and corrected verdicts. Repeating a
+read or importing unchanged history never advances a stage.
+
 ### Sessions
 
 Send a bearer token with every request. The API gets the owner from the

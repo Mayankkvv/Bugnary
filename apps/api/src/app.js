@@ -4,6 +4,7 @@ import { HEALTH_PATH } from '@bugnary/shared';
 import { codeforcesRouter } from './routes/codeforces.js';
 import { authRouter } from './routes/auth.js';
 import { stressTestsRouter } from './routes/stressTests.js';
+import { mistakesRouter } from './routes/mistakes.js';
 import { profileRouter } from './routes/profile.js';
 import { sessionsRouter } from './routes/sessions.js';
 
@@ -20,6 +21,7 @@ export function createApp(jwtSecret, { enqueue, enqueueStress, enqueueImport } =
   });
 
   app.use('/api/auth', authRouter(jwtSecret));
+  app.use('/api/mistakes', mistakesRouter(jwtSecret));
   app.use('/api/profile', profileRouter(jwtSecret));
   app.use('/api/import/codeforces', codeforcesRouter(jwtSecret, enqueueImport));
 

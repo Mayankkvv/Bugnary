@@ -1,8 +1,22 @@
 import { CHUNK_SIZE, MAX_ERROR_LENGTH, sessionIdSchema } from '@bugnary/shared';
-import { Session, TraceChunk } from '@bugnary/shared/models';
+import { Mistake, Session, TraceChunk } from '@bugnary/shared/models';
 import { runJob } from '../../../sandbox/runner.js';
 
 const failure = 'Session processing failed';
+const warningLabels = new Map([
+  ['signed_overflow', 'overflow'],
+  ['out_of_bounds', 'out_of_bounds'],
+  ['uninitialized_read', 'uninitialised'],
+]);
+
+async function labelWarning(session, trace) {
+  const warning = trace?.find(event => event.type === 'warning' && warningLabels.has(event.value));
+  if (!warning) return;
+  // Only insert. A manual label may already exist when the worker finishes.
+  await Mistake.updateOne({ userId: session.userId, sessionId: session._id }, {
+    $setOnInsert: { problemId: session.problemId, category: warningLabels.get(warning.value), detectedBy: 'auto' },
+  }, { upsert: true });
+}
 
 function outcome(result) {
   switch (result.status) {
@@ -52,7 +66,7 @@ export async function processSession(job, sandbox = runJob, publish) {
     { _id: sessionId, status: { $in: ['queued', 'compiling', 'running', 'failed'] } },
     { $set: { status: 'compiling', error: null }, $inc: { __v: 1 } },
     { returnDocument: 'after' },
-  ).select('code input site __v').lean();
+  ).select('code input site userId problemId __v').lean();
   if (!session) return;
 
   const generation = session.__v;
@@ -71,6 +85,7 @@ export async function processSession(job, sandbox = runJob, publish) {
     const final = outcome(result);
     if (session.site === 'leetcode' && final.status === 'done') final.output = result.output.trimEnd();
     const traceChunkCount = await storeTrace(sessionId, generation, result.trace ?? []);
+    await labelWarning(session, result.trace);
     await transition({ ...final, traceChunkCount });
   } catch {
     const retry = job.attemptsMade + 1 < (job.opts.attempts ?? 1);

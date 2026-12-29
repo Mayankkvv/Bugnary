@@ -1,4 +1,4 @@
-import { Problem, Submission } from '@bugnary/shared/models';
+import { Mistake, Problem, Submission } from '@bugnary/shared/models';
 
 const ignored = new Set(['PENDING', 'TESTING', 'SUBMITTED', 'SKIPPED']);
 const accepted = new Set(['OK', 'ACCEPTED', 'AC']);
@@ -33,6 +33,34 @@ function rankTopics(topics) {
       a.topic.localeCompare(b.topic, 'en'));
 }
 
+// Both stats and the revision schedule must apply the same verdict and tie rules.
+export async function* judgedAttempts(userId, submittedAt) {
+  const cursor = Submission.find({ userId, submittedAt })
+    .select('problemId submittedAt verdict')
+    .sort({ submittedAt: 1, externalId: 1, _id: 1 })
+    .collation({ locale: 'en', numericOrdering: true }).lean().cursor();
+  for await (const row of cursor) {
+    const verdict = row.verdict.toUpperCase();
+    if (!ignored.has(verdict)) yield { ...row, ok: accepted.has(verdict) };
+  }
+}
+
+async function mistakeCounts(userId, { range, from, to }, calendar, until) {
+  const since = new Date(from);
+  since.setUTCDate(since.getUTCDate() - 1);
+  const cursor = Mistake.find({ userId, createdAt: { $gte: since, $lt: until } })
+    .select('createdAt category').sort({ createdAt: 1 }).lean().cursor();
+  const periods = new Map();
+  for await (const { createdAt, category } of cursor) {
+    const day = calendar.format(createdAt);
+    if (day < from || day > to) continue;
+    const start = periodStart(day, range);
+    if (!periods.has(start)) periods.set(start, new Map());
+    increment(periods.get(start), category);
+  }
+  return Array.from(periods, ([start, counts]) => ({ start, counts: Object.fromEntries(counts) }));
+}
+
 export async function profileStats(userId, { range, from, to }, calendar) {
   const days = new Map();
   const periods = new Map();
@@ -43,18 +71,11 @@ export async function profileStats(userId, { range, from, to }, calendar) {
   // UTC day includes every local end-of-day, including west of the date line.
   const until = new Date(to);
   until.setUTCDate(until.getUTCDate() + 2);
-  const cursor = Submission.find({ userId, submittedAt: { $lt: until } })
-    .select('problemId submittedAt verdict')
-    .sort({ submittedAt: 1, externalId: 1, _id: 1 })
-    .collation({ locale: 'en', numericOrdering: true }).lean().cursor();
-
-  for await (const row of cursor) {
-    const verdict = row.verdict.toUpperCase();
-    if (ignored.has(verdict)) continue;
+  for await (const row of judgedAttempts(userId, { $lt: until })) {
     const day = calendar.format(row.submittedAt);
     if (day > to) continue;
     const key = String(row.problemId);
-    const ok = accepted.has(verdict);
+    const { ok } = row;
     if (!history.has(key)) history.set(key, { first: row.submittedAt, wrongFirst: !ok });
     const problem = history.get(key);
     if (ok && !problem.solved) {
@@ -93,6 +114,7 @@ export async function profileStats(userId, { range, from, to }, calendar) {
   return {
     submissions, accepted: acceptedCount,
     acceptanceRate: submissions >= minimum ? acceptedCount / submissions : insufficient,
+    mistakesByPeriod: await mistakeCounts(userId, { range, from, to }, calendar, until),
     submissionsByPeriod: Array.from(periods, ([start, count]) => ({ start, count })),
     weakTopics: weakTopics.length ? weakTopics : insufficient,
     elapsedTimeToFix: {

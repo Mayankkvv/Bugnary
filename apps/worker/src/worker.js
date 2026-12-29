@@ -3,14 +3,14 @@ import { Worker } from 'bullmq';
 import mongoose from 'mongoose';
 import { Redis } from 'ioredis';
 import { LOCAL_REDIS_URL, SESSION_QUEUE, statusChannel } from '@bugnary/shared';
-import { Session, TraceChunk, StressTest, Problem, Submission, CodeforcesImport } from '@bugnary/shared/models';
+import { Session, TraceChunk, StressTest, Problem, Submission, CodeforcesImport, Mistake } from '@bugnary/shared/models';
 import { failImport, processImport, statusClient } from './jobs/codeforces.js';
 import { failStress, processStress } from './jobs/stressTestWorker.js';
 import { markExhausted, processSession } from './process-session.js';
 
 export async function createWorker({ url = LOCAL_REDIS_URL, name = SESSION_QUEUE, sandbox, fetchPage } = {}) {
   await Promise.all([Session.init(), TraceChunk.init(), StressTest.init(),
-    Problem.init(), Submission.init(), CodeforcesImport.init()]);
+    Problem.init(), Submission.init(), CodeforcesImport.init(), Mistake.init()]);
   const publisher = new Redis(url, { maxRetriesPerRequest: 1, commandTimeout: 2000 });
   const unavailable = () => console.error('Session updates unavailable');
   publisher.on('error', unavailable);
