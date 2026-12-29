@@ -78,6 +78,7 @@ export default function Panel() {
       {token && <button onClick={logout} disabled={pending}><LogOut size={15} />Log out</button>}
     </header>
     <main>
+      <p className="practice">Practice only. Do not use during live contests.</p>
       {token ? <>
         <h1>Debug a solution</h1>
         <p>Paste your C++17 class and one test case.</p>
@@ -93,7 +94,7 @@ export default function Panel() {
           <Play size={16} />{pending ? 'Submitting…' : 'Debug this'}
         </button>
         {job && <Run key={job.id} job={job} token={token} expire={expire} />}
-        <small>For practice only. Code and input stay here until you click Debug this.</small>
+        <small>Code and input stay here until you click Debug this.</small>
       </> : <form onSubmit={login}>
         <h1>Welcome back</h1>
         <p>Log in with your local Bugnary account.</p>

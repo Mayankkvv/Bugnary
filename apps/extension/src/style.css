@@ -5,6 +5,7 @@ header { padding: 15px 18px; color: white; background: #092e2b; font-size: 20px;
 header span { display: grid; place-items: center; color: #092e2b; background: #8ff2bd; border-radius: 9px; width: 32px; height: 32px }
 header button { margin-left: auto; font-size: 13px; color: #d6f7e7 }
 main { padding: 22px 18px; max-width: 620px; margin: auto }
+.practice { margin: 0 0 16px; padding: 9px 12px; border-left: 3px solid #bf7b10; background: #fff5db; color: #694409; font-weight: 600 }
 h1 { margin: 0; font-size: 22px; letter-spacing: -.6px }
 p, small { color: #526765; margin: 3px 0 0; font-weight: 400 }
 small { font-size: 12px; display: block; margin-top: 14px }

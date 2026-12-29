@@ -389,9 +389,11 @@ isolation still relies on the host kernel and Docker daemon.
 
 ## Chrome side panel for manual practice
 
-The extension has no content scripts, page access to LeetCode, clipboard reader
-or automatic submission. It cannot tell which page you have open. Use it for
-practice only, outside live contests.
+**Practice only. Do not use during live contests.**
+
+Paste code and input manually. Automatic page reading is deferred. The
+extension has no LeetCode access or content scripts and cannot detect contest
+pages. It sends your submission only when you click **Debug this**.
 
 1. Install the dependencies and set up the root `.env` as above. Start Docker
    Desktop and run these commands from the repository root in PowerShell.
