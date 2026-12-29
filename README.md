@@ -109,6 +109,51 @@ Correct an `invalid_handle` or wait for `rate_limited` or `api_unavailable`
 to clear, then start a new job. It scans from the beginning and safely
 updates earlier records. Automated tests use saved responses only.
 
+### Private profile statistics
+
+Send the signed-in user's bearer token to
+`GET /api/profile/stats?range=week&from=2025-01-01&to=2025-01-05&timeZone=Asia%2FKolkata`.
+The route reads the account from the token and rejects unknown parameters,
+including `userId`. Responses are private and may not be cached.
+
+| Parameter | Meaning |
+| --- | --- |
+| `range` | Group by `week` (default, starts Monday), `month` or `year`. |
+| `timeZone` | IANA zone such as `Asia/Kolkata` or `America/New_York`. Defaults to UTC. |
+| `to` | Last local date, inclusive, in `YYYY-MM-DD`. Defaults to today in the chosen zone. |
+| `from` | First local date, inclusive. Defaults to the start of the period containing `to`. |
+
+In PowerShell, with the API running and a login token in `$token`, use
+
+```powershell
+$headers = @{ Authorization = "Bearer $token" }
+$url = 'http://localhost:3000/api/profile/stats?range=month&from=2025-01-01&to=2025-12-31&timeZone=Asia%2FKolkata'
+Invoke-RestMethod $url -Headers $headers | ConvertTo-Json -Depth 6
+```
+
+- All counts exclude `PENDING`, `SUBMITTED`, `TESTING` and `SKIPPED`.
+  `OK`, `ACCEPTED` and `AC` count as accepted. `acceptanceRate` is
+  accepted submissions divided by judged submissions, including repeats.
+- `submissionsByPeriod` labels each bucket by its local start date, even
+  when the query covers part of the period. `activityByDay` uses local
+  dates. Omitted periods and days have zero submissions.
+- `weakTopics` considers distinct problems attempted in the window.
+  Use each problem's first recorded judged attempt, including earlier
+  history, and its solved status through the end date. Each tag counts
+  once per problem. Topics need five problems. Rank by wrong-first share
+  then unsolved share, both descending, then by topic name.
+- `elapsedTimeToFix` includes problems first accepted in the window after
+  a failed first attempt. Measure from that first failure to the first
+  acceptance in UTC seconds, including breaks and time before the window.
+  The median averages the two middle values for an even sample.
+- `solvedByRating` counts each problem on its first recorded acceptance
+  only. Missing ratings use `unrated`. For simultaneous submissions, earlier
+  numeric external IDs come first, followed by database ID to break ties.
+- Shares are fractions from 0 to 1. Counts stay visible for small samples.
+  The API returns `"not enough data"` for the acceptance rate below five
+  judged submissions, for the median below five fixes, and for the topic
+  list when no topic qualifies. Results reflect recorded history only.
+
 ### Sessions
 
 Send a bearer token with every request. The API gets the owner from the

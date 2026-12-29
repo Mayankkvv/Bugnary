@@ -4,6 +4,7 @@ import { HEALTH_PATH } from '@bugnary/shared';
 import { codeforcesRouter } from './routes/codeforces.js';
 import { authRouter } from './routes/auth.js';
 import { stressTestsRouter } from './routes/stressTests.js';
+import { profileRouter } from './routes/profile.js';
 import { sessionsRouter } from './routes/sessions.js';
 
 export function createApp(jwtSecret, { enqueue, enqueueStress, enqueueImport } = {}, notify, web = localWeb) {
@@ -19,6 +20,7 @@ export function createApp(jwtSecret, { enqueue, enqueueStress, enqueueImport } =
   });
 
   app.use('/api/auth', authRouter(jwtSecret));
+  app.use('/api/profile', profileRouter(jwtSecret));
   app.use('/api/import/codeforces', codeforcesRouter(jwtSecret, enqueueImport));
 
   app.use((_req, res) => {
