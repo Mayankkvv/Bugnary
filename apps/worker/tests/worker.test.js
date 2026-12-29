@@ -323,12 +323,16 @@ async function stressResult(submission, name) {
   return (await api.get(path).set('Authorization', auth).expect(200)).body;
 }
 
-async function checkReuseAndCleanup(run) {
+async function checkReuseAndCleanup(run, recordRun) {
   const original = containers.withSandbox;
   const compiled = [];
   const deadlines = new Set();
   const spy = vi.spyOn(containers, 'withSandbox').mockImplementation((limits, task, deadline) =>
-    original(limits, box => task({ ...box, compile(args, source, bytes) {
+    original(limits, box => task({ ...box, async run(args, input) {
+      const result = await box.run(args, input);
+      recordRun?.(compiled.indexOf(box.name), input, result.code);
+      return result;
+    }, compile(args, source, bytes) {
       if (args[0] === 'clang++') {
         compiled.push(box.name);
         deadlines.add(deadline);
@@ -352,6 +356,10 @@ test('shrink reuses three compilations, checks multiple seeds and retains the or
     const result = await stressResult({
       generator: await sample('generator'), brute: await sample('brute'), code: await sample('bug'), size: 5,
     }, 'first');
+    expect(result.shrinkStop, JSON.stringify({
+      status: result.status, attempts: result.shrinkAttempts, errors: result.shrinkErrors,
+      stop: result.shrinkStop, reason: result.reason, tested: result.tested,
+    })).toBeUndefined();
     const original = { size: 5, seed: 3, input: '8\n', bruteOutput: '64\n', solutionOutput: '65\n' };
     expect(result).toEqual({ id: expect.any(String), status: 'mismatch', tested: 3, ...original,
       original, smallestFound: { ...original, size: 3, seed: 5 }, message: 'Smallest found at size 3.',
@@ -374,14 +382,25 @@ test('no smaller mismatch keeps the original and explains the result', async () 
 }, 70000);
 
 test('generator, brute and solution errors are skipped even when they print different output', async () => {
-  const result = await stressResult({
-    size: 4,
-    generator: plain('int seed,n; std::cin >> seed >> n; std::cout << n; return n==1 && seed==1;'),
-    brute: plain('int n; std::cin >> n; std::cout << n*n; return n==1;'),
-    code: plain('int n; std::cin >> n; std::cout << n*n+1; return n==2;'),
-  }, 'skip-errors');
-  expect(result).toMatchObject({ status: 'mismatch', original: squareCase(4), smallestFound: squareCase(3),
-    shrinkAttempts: 7, shrinkErrors: 6, message: 'Smallest found at size 3.' });
+  const failures = [];
+  let seed, size;
+  await checkReuseAndCleanup(async () => {
+    const result = await stressResult({
+      size: 4,
+      generator: plain('int seed,n; std::cin >> seed >> n; std::cout << n; return n==1 && seed==1;'),
+      brute: plain('int n; std::cin >> n; std::cout << n*n; return n==1;'),
+      code: plain('int n; std::cin >> n; std::cout << n*n+1; return n==2;'),
+    }, 'skip-errors');
+    expect(result).toMatchObject({ status: 'mismatch', original: squareCase(4), smallestFound: squareCase(3),
+      shrinkAttempts: 7, shrinkErrors: 6, message: 'Smallest found at size 3.' });
+  }, (role, input, exit) => {
+    if (role === 0) [seed, size] = input.trim().split(' ').map(Number);
+    if (exit !== 0) failures.push([size, seed, ['generator', 'brute', 'solution'][role], exit]);
+  });
+  expect(failures).toEqual([
+    [1, 1, 'generator', 1], [1, 2, 'brute', 1], [1, 3, 'brute', 1],
+    [2, 1, 'solution', 1], [2, 2, 'solution', 1], [2, 3, 'solution', 1],
+  ]);
 }, 70000);
 
 test('a timeout after a smaller mismatch preserves that case and cleans up all containers', async () => {

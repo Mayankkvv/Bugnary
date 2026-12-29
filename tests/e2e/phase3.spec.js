@@ -30,7 +30,12 @@ test('Bugnary Phase 3 in a single laptop browser', async ({ page, site }) => {
   await code.fill(await readFile(new URL('../bugs/off_by_one.cpp', import.meta.url), 'utf8'));
   await capture('submission');
   await button('Run code').click();
-  await expect(slider).toHaveValue('1', { timeout: 60000 });
+  // A terminal submission error cannot produce a slider. Include it in the failure report.
+  await expect(slider).toHaveValue('1', { timeout: 60000 }).catch(async error => {
+    const alerts = await page.getByRole('alert').allTextContents();
+    if (alerts.length) error.message += '\nSubmission error: ' + alerts.join(' ');
+    throw error;
+  });
   await expect(slider).toHaveAttribute('max', '10');
   await expect(button('Explain a[0] at line 3, value 2')).toBeVisible();
   await expect(button('Explain a[1] at line 3, value ?')).toBeVisible();

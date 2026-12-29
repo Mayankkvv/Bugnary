@@ -4,6 +4,9 @@ file(MAKE_DIRECTORY "${work}")
 execute_process(COMMAND sh "${TRACER}/run.sh" "${BUILD}" "${TRACER}/runtime"
     "${source}" /dev/null "${work}"
     OUTPUT_VARIABLE actual RESULT_VARIABLE status)
+if(NOT status STREQUAL "0" AND NOT status STREQUAL "3")
+    message(FATAL_ERROR "${CASE}: runner exited with ${status} before trace validation")
+endif()
 file(STRINGS "${work}/trace.jsonl" events)
 list(LENGTH events count)
 

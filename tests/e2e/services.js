@@ -42,20 +42,26 @@ export const test = base.extend({
         if (env[key] === undefined) delete process.env[key];
         else process.env[key] = env[key];
       }
-      await vite?.close();
-      await api?.io.close();
-      if (worker?.connected) {
+      // A failed close must not skip unrelated cleanup for this test's private resources.
+      const errors = [];
+      async function clean(action) {
+        try { await action(); } catch (error) { errors.push(error); }
+      }
+      await clean(() => vite?.close());
+      await clean(() => api?.io.close());
+      if (worker?.connected) await clean(async () => {
         const exit = once(worker, 'exit');
         worker.disconnect();
         await exit;
-      }
+      });
       if (producer?.connection.status === 'ready' && producer.queue.name === name)
-        await producer.queue.obliterate({ force: true });
-      await producer?.queue.close();
-      producer?.connection.disconnect();
+        await clean(() => producer.queue.obliterate({ force: true }));
+      await clean(() => producer?.queue.close());
+      await clean(() => producer?.connection.disconnect());
       if (mongoose.connection.readyState === 1 && mongoose.connection.name === name)
-        await mongoose.connection.dropDatabase();
-      await mongoose.disconnect();
+        await clean(() => mongoose.connection.dropDatabase());
+      await clean(() => mongoose.disconnect());
+      if (errors.length) throw new AggregateError(errors, 'Browser fixture cleanup failed');
     }
   },
 });
