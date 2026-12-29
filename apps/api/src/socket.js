@@ -13,7 +13,7 @@ export function createApiServer(secret, producer, web = localWeb) {
     io.to(room(userId)).emit('session:status', { sessionId: id, status, error });
   }
 
-  const server = createServer(createApp(secret, producer.enqueue, notify, web));
+  const server = createServer(createApp(secret, producer, notify, web));
   const io = new Server(server, {
     cors: { origin: (origin, done) => done(null, allowed(origin, web)) },
     allowRequest: (req, done) => done(null, allowed(req.headers.origin, web)),

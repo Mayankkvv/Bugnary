@@ -1,3 +1,4 @@
+import { STRESS_STATES } from './schemas/stressTest.js';
 import mongoose from 'mongoose';
 import { SESSION_SITES, SESSION_STATES, MAX_ERROR_LENGTH } from './schemas/session.js';
 
@@ -17,6 +18,25 @@ const sessionSchema = new mongoose.Schema({
 });
 
 export const Session = mongoose.model('Session', sessionSchema);
+
+const stressSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
+  code: { type: String, required: true },
+  brute: { type: String, required: true },
+  generator: { type: String, required: true },
+  size: { type: Number, required: true },
+  status: { type: String, enum: STRESS_STATES, default: 'queued' },
+  tested: { type: Number, default: 0 },
+  seed: Number,
+  input: String,
+  solutionOutput: String,
+  bruteOutput: String,
+  program: { type: String, enum: ['solution', 'brute', 'generator'] },
+  reason: String,
+  message: { type: String, maxlength: MAX_ERROR_LENGTH },
+  createdAt: { type: Date, default: Date.now, immutable: true },
+});
+export const StressTest = mongoose.model('StressTest', stressSchema);
 
 const traceSchema = new mongoose.Schema({
   sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true },

@@ -18,6 +18,8 @@
 using namespace clang;
 
 namespace {
+enum class Mode { Trace, Compare, Generator };
+
 class Instrumenter {
     ASTContext &ctx;
     SourceManager &sm;
@@ -1251,18 +1253,36 @@ public:
         : ctx(context), sm(ctx.getSourceManager()), editor(sm, ctx.getLangOpts()) {}
 
     // Only AST identifiers and allowlisted type spellings enter the wrapper.
-    std::string wrapper(const CXXMethodDecl *entry) {
+    std::string wrapper(const CXXMethodDecl *entry, Mode mode) {
         std::string code = "\nint main() {\n", arguments;
+        if (mode == Mode::Generator && entry->getNumParams() != 2)
+            reject(entry->getLocation(), "generator requires seed and size");
         unsigned i = 0;
         for (auto *param : entry->parameters()) {
             auto type = solutionType(param->getType().getNonReferenceType());
             auto number = std::to_string(++i);
             auto name = "bugnaryInput" + number;
-            code += "    auto " + name + " = ::std::get<" + type + ">(::trace::readArgument(" +
+            if (mode == Mode::Generator) {
+                if (type != "int" && type != "long long")
+                    reject(param->getLocation(), "generator seed and size must be integers");
+                code += "    " + type + " " + name + "; if (!(::std::cin >> " + name + ")) return 4;\n";
+            } else code += "    auto " + name + " = ::std::get<" + type + ">(::trace::readArgument(" +
                     number + ", ::trace::Value{::std::in_place_type<" + type + ">}));\n";
-            arguments += ", " + name;
+            if (mode == Mode::Trace || i > 1) arguments += ", ";
+            arguments += name;
         }
         auto name = entry->getNameAsString();
+        if (mode != Mode::Trace) {
+            // Only reuse the input/output codecs. Leave every user method untouched.
+            if (mode == Mode::Compare) code += "    ::trace::endArguments();\n";
+            code += "    auto *output = ::std::cout.rdbuf(::std::cerr.rdbuf());\n"
+                    "    auto answer = Solution{}." + name + "(" + arguments + ");\n"
+                    "    ::std::cout.rdbuf(output);\n";
+            if (mode == Mode::Generator && stringType(entry->getReturnType()))
+                code += "    ::std::cout << answer;\n";
+            else code += "    ::trace::printAnswer(answer);\n";
+            return code + "}\n";
+        }
         return code + "    ::trace::endArguments();\n"
             "    ::trace::Runtime log(\"trace.jsonl\");\n"
             "    ::trace::Runtime::Call call(log, " + std::to_string(line(entry->getLocation())) +
@@ -1274,8 +1294,13 @@ public:
             "    ::trace::printAnswer(answer);\n}\n";
     }
 
-    std::string run(bool required = false) {
+    std::string run(bool required, Mode mode = Mode::Trace) {
         auto file = sm.getMainFileID();
+        if (mode != Mode::Trace) {
+            for (auto *decl : ctx.getTranslationUnitDecl()->decls())
+                if (auto *fn = dyn_cast<FunctionDecl>(decl); fn && fn->isMain())
+                    return sm.getBufferData(file).str();
+        }
         bool found = false;
         const CXXMethodDecl *entry = nullptr;
         std::vector<Decl *> work;
@@ -1309,6 +1334,7 @@ public:
         }
         if (required && !entry) reject(sm.getLocForStartOfFile(file), "missing class Solution");
         for (auto *decl : work) {
+            if (mode != Mode::Trace && decl != entry) continue;
             if (auto *global = dyn_cast<VarDecl>(decl))
                 reject(global->getLocation(), "global " + typeName(global->getType()));
             if (isa<TemplateDecl>(decl)) reject(decl->getLocation(), "template");
@@ -1340,6 +1366,8 @@ public:
                     p->getName().starts_with("bugnary"))
                     reject(p->getLocation(), "function parameter");
             }
+            if (mode != Mode::Trace)
+                return "#include \"trace_runtime.hpp\"\n" + sm.getBufferData(file).str() + wrapper(entry, mode);
             if (fn->isMain()) {
                 if (entry) reject(fn->getLocation(), "main with Solution");
                 if (fn->getNumParams()) reject(fn->getLocation(), "main parameters");
@@ -1426,7 +1454,7 @@ public:
         std::string result = "#include \"trace_runtime.hpp\"\n";
         llvm::raw_string_ostream out(result);
         editor.getEditBuffer(file).write(out);
-        if (entry) out << wrapper(entry);
+        if (entry) out << wrapper(entry, mode);
         return result;
     }
 };
@@ -1437,11 +1465,17 @@ std::string rewriteMain(ASTContext &context, bool required) {
 }
 
 int main(int argc, char **argv) {
-    bool required = argc == 3 && llvm::StringRef(argv[2]) == "--leetcode";
-    if (argc != 2 && !required) return 1;
+    auto flag = argc == 3 ? llvm::StringRef(argv[2]) : llvm::StringRef();
+    auto mode = flag == "--stress" ? Mode::Compare : flag == "--generator" ? Mode::Generator : Mode::Trace;
+    bool required = flag == "--leetcode";
+    if (argc != 2 && !required && mode == Mode::Trace) return 1;
     auto file = llvm::MemoryBuffer::getFile(argv[1]);
     if (!file) { llvm::errs() << file.getError().message() << "\n"; return 1; }
     auto source = (*file)->getBuffer();
+    if (mode != Mode::Trace && !(source.contains("Solution") && source.contains("class"))) {
+        llvm::outs() << "#line 1 \"source.cpp\"\n" << source;
+        return 0;
+    }
     // Restrict preprocessing before parsing so the second compilation cannot
     // substitute macros into generated statements or load user headers.
     unsigned number = 0;
@@ -1476,7 +1510,8 @@ int main(int argc, char **argv) {
         {"-std=c++17", "-Wno-vla-cxx-extension", "-resource-dir=" CLANG_RESOURCE_DIR}, "source.cpp");
     if (!ast || ast->getDiagnostics().hasErrorOccurred()) return 1;
     try {
-        llvm::outs() << rewriteMain(ast->getASTContext(), required);
+        if (mode == Mode::Trace) llvm::outs() << rewriteMain(ast->getASTContext(), required);
+        else llvm::outs() << Instrumenter(ast->getASTContext()).run(true, mode);
     } catch (const std::exception &error) {
         llvm::errs() << error.what() << "\n";
         return 1;

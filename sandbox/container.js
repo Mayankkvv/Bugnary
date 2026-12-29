@@ -25,12 +25,14 @@ const flags = [
   '--ulimit=core=0:0', '--log-driver=none', '--init',
 ];
 
-class LimitReached extends Error {}
+export class LimitReached extends Error {}
 
 // Only fixed commands and trusted options go in argv. Source and input are bytes
 // on stdin. Count stdout and stderr together before retaining each chunk.
-function docker(args, { stdin = '', ms = 10000, bytes = 256 * 1024 } = {}) {
+function docker(args, { stdin = '', ms = 10000, bytes = 256 * 1024, until = Infinity } = {}) {
   return new Promise((resolve, reject) => {
+    const remaining = Math.floor(until - performance.now());
+    if (remaining <= 0) return reject(new LimitReached('total_timeout'));
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(MONGO|REDIS|JWT)/i.test(key)) delete env[key];
@@ -45,7 +47,8 @@ function docker(args, { stdin = '', ms = 10000, bytes = 256 * 1024 } = {}) {
       child.kill();
       reject(error);
     }
-    const timer = setTimeout(() => stop(new LimitReached('timeout')), ms);
+    const timer = setTimeout(() => stop(new LimitReached(remaining <= ms ? 'total_timeout' : 'timeout')),
+      Math.min(remaining, ms));
     for (const [stream, dest] of [[child.stdout, out], [child.stderr, err]]) {
       stream.on('data', chunk => {
         if (finished) return;
@@ -68,25 +71,25 @@ function docker(args, { stdin = '', ms = 10000, bytes = 256 * 1024 } = {}) {
   });
 }
 
-async function control(args) {
-  const result = await docker(args);
+async function control(args, until) {
+  const result = await docker(args, { until });
   if (result.code !== 0) throw new Error('Docker ' + args[0] + ' failed: ' + result.err.toString().slice(0, 300));
   return result.out.toString().trim();
 }
 
-async function verify(name) {
-  const variables = JSON.parse(await control(['inspect', '--format={{json .Config.Env}}', name]));
+async function verify(name, inspect) {
+  const variables = JSON.parse(await inspect(['inspect', '--format={{json .Config.Env}}', name]));
   if (variables.some(entry => /^(MONGO|REDIS|JWT)/i.test(entry))) {
     throw new Error('Unexpected sandbox environment');
   }
-  const info = JSON.parse(await control(['inspect', '--format={{json .HostConfig}}', name]));
+  const info = JSON.parse(await inspect(['inspect', '--format={{json .HostConfig}}', name]));
   if (info.NetworkMode !== 'none' || !info.ReadonlyRootfs || info.Binds?.length ||
       info.Mounts?.length || info.Privileged || info.Devices?.length ||
       info.Memory !== 268435456 || info.MemorySwap !== info.Memory ||
       info.PidsLimit !== 64 || info.NanoCpus !== 1e9 || info.IpcMode !== 'none') {
     throw new Error('Unsafe Docker configuration');
   }
-  const data = await control(['exec', name, 'cat',
+  const data = await inspect(['exec', name, 'cat',
     '/sys/fs/cgroup/cpu.max', '/sys/fs/cgroup/memory.max',
     '/sys/fs/cgroup/memory.swap.max', '/sys/fs/cgroup/pids.max',
     '/proc/self/status', '/proc/self/mountinfo', '/proc/net/dev']);
@@ -108,16 +111,17 @@ async function verify(name) {
 
 // This internal primitive also runs the fixed containment probes. No submitted
 // bytes are sent until both Docker settings and the kernel controls pass.
-export async function withSandbox(overrides, task) {
+export async function withSandbox(overrides, task, until = Infinity) {
   const limits = limitsFor(overrides);
   const name = 'bugnary-job-' + randomUUID();
   let phase = 'setup';
   try {
-    await control(['run', '-d', '--rm', '--name', name, ...flags,
+    const setup = args => control(args, until);
+    await setup(['run', '-d', '--rm', '--name', name, ...flags,
       '--env=BUGNARY_TRACE_LIMIT=' + limits.traceEvents, image]);
-    await verify(name);
+    await verify(name, setup);
     const deadline = performance.now() + limits.compileMs;
-    const exec = (args, options) => docker(['exec', '-i', name, ...args], options);
+    const exec = (args, options) => docker(['exec', '-i', name, ...args], { ...options, until });
     const compile = (args, stdin, bytes = limits.outputBytes) => {
       phase = 'compile';
       const ms = Math.floor(deadline - performance.now());
@@ -137,6 +141,8 @@ export async function withSandbox(overrides, task) {
     };
     return await task({ compile, run, read, limits, name });
   } catch (error) {
+    // A stress job owns a shared deadline and attributes limits across nested sandboxes.
+    if (until !== Infinity) throw error;
     if (!(error instanceof LimitReached) || !['compile', 'run'].includes(phase)) throw error;
     return { status: error.message, phase };
   } finally {

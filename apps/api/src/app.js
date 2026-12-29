@@ -2,13 +2,15 @@ import { browserOrigins, localWeb } from './origins.js';
 import express from 'express';
 import { HEALTH_PATH } from '@bugnary/shared';
 import { authRouter } from './routes/auth.js';
+import { stressTestsRouter } from './routes/stressTests.js';
 import { sessionsRouter } from './routes/sessions.js';
 
-export function createApp(jwtSecret, enqueue, notify, web = localWeb) {
+export function createApp(jwtSecret, { enqueue, enqueueStress } = {}, notify, web = localWeb) {
   const app = express();
   app.use(browserOrigins(web));
   app.disable('x-powered-by');
   app.use('/api/sessions', sessionsRouter(jwtSecret, enqueue, notify));
+  app.use('/api/stress-tests', stressTestsRouter(jwtSecret, enqueueStress));
   app.use(express.json());
 
   app.get(HEALTH_PATH, (_req, res) => {

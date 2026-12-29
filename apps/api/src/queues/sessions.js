@@ -18,6 +18,10 @@ export function createSessionQueue(url = LOCAL_REDIS_URL, name = SESSION_QUEUE) 
   return {
     queue,
     connection,
+    async enqueueStress(stressTestId) {
+      if (connection.status !== 'ready') throw new Error('Redis is unavailable');
+      await queue.add('stress', { stressTestId }, { jobId: stressTestId, attempts: 1 });
+    },
     async enqueue(sessionId) {
       // BullMQ can otherwise wait indefinitely for its first connection.
       if (connection.status !== 'ready') throw new Error('Redis is unavailable');

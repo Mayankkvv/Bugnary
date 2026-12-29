@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import * as containers from '../../../sandbox/container.js';
+import { runStress, stressLimits } from '../../../sandbox/stress.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import jwt from 'jsonwebtoken';
@@ -296,3 +299,78 @@ test.each([
   expect(response.error).toMatch(message);
   expect(response.output).toBeUndefined();
 }, 70000);
+
+const stressPath = '/api/stress-tests';
+const plain = body => '#include <iostream>\nint main(){' + body + '}';
+const reference = plain('int x; std::cin >> x; std::cout << x*x;');
+const matching = {
+  generator: 'class Solution { public: string make(int seed, int size) { return to_string(seed+size); } };',
+  code: reference,
+  brute: 'class Solution { public: int square(int x) { return x*x; } };',
+  size: 5,
+};
+
+async function stressResult(submission, name) {
+  const auth = await account('stress-' + name);
+  const { body } = await api.post(stressPath).set('Authorization', auth).send(submission).expect(201);
+  const job = await producer.queue.getJob(body.id);
+  const path = stressPath + '/' + body.id;
+  await vi.waitFor(async () => {
+    expect(await job.getState()).toBe('completed');
+  }, { timeout: 60000, interval: 250 });
+  await api.get(path).set('Authorization', other).expect(404);
+  expect(await TraceChunk.countDocuments({ sessionId: body.id })).toBe(0);
+  return (await api.get(path).set('Authorization', auth).expect(200)).body;
+}
+
+test('first mismatch survives the real API, queue and sandbox with only three compilations', async () => {
+  const sample = name => readFile(new URL('../../../tests/samples/stress/' + name + '.cpp', import.meta.url), 'utf8');
+  const original = containers.withSandbox;
+  const compiled = [];
+  const spy = vi.spyOn(containers, 'withSandbox').mockImplementation((limits, task, deadline) =>
+    original(limits, box => task({ ...box, compile(args, source, bytes) {
+      if (args[0] === 'clang++') {
+        compiled.push(box.name);
+        expect(source.toString()).not.toContain('trace.jsonl');
+      }
+      return box.compile(args, source, bytes);
+    } }), deadline));
+  try {
+    const result = await stressResult({
+      generator: await sample('generator'), brute: await sample('brute'), code: await sample('bug'), size: 5,
+    }, 'first');
+    expect(result).toEqual({ id: expect.any(String), size: 5, status: 'mismatch', tested: 3, seed: 3,
+      input: '8\n', bruteOutput: '64\n', solutionOutput: '65\n' });
+    expect(compiled).toHaveLength(3);
+    expect(new Set(compiled).size).toBe(3);
+    expect(execFileSync('docker', ['ps', '-a', '--format', '{{.Names}}'], { encoding: 'utf8', windowsHide: true })
+      .split(/\r?\n/).filter(name => compiled.includes(name))).toEqual([]);
+  } finally { spy.mockRestore(); }
+}, 70000);
+
+test('matching main and Solution stop at the seed limit without claiming correctness', async () => {
+  const result = await stressResult(matching, 'match');
+  expect(result).toEqual({ id: expect.any(String), size: 5, status: 'no_mismatch',
+    tested: stressLimits.seeds, message: 'No mismatch found in 20 tested seeds.' });
+}, 70000);
+
+test.each([
+  ['generator', 'generator', 'int main( {', 'compile_error'],
+  ['brute', 'brute', 'int main(){ return 7; }', 'runtime_error'],
+  ['solution', 'code', 'int main(){ while (true) {} }', 'timeout'],
+  ['generator', 'generator', plain('std::cout << std::string(70000, 120);'), 'output_limit'],
+])('stress %s returns %s diagnostic %#', async (program, key, source, reason) => {
+  const result = await stressResult({ ...matching, [key]: source }, reason);
+  expect(result).toMatchObject({ status: 'error', program, reason, tested: 0 });
+  expect(result.message.length).toBeGreaterThan(0);
+  expect(result.message.length).toBeLessThanOrEqual(MAX_ERROR_LENGTH);
+  if (reason !== 'compile_error') expect(result.seed).toBe(1);
+}, 70000);
+
+test('a shared deadline ends the job and cannot be raised', async () => {
+  await expect(runStress(matching, { totalMs: 1 })).resolves.toMatchObject({
+    status: 'error', reason: 'total_timeout', tested: 0,
+  });
+  for (const [key, cap] of Object.entries(stressLimits))
+    await expect(runStress(matching, { [key]: cap + 1 })).rejects.toThrow('Invalid stress limit');
+}, 20000);

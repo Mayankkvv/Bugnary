@@ -9,7 +9,7 @@ export const CODE_BYTES = 64 * 1024;
 export const IO_BYTES = 256 * 1024;
 
 const encoder = new TextEncoder();
-const limited = bytes => z.string().refine(
+export const limited = bytes => z.string().refine(
   value => encoder.encode(value).length <= bytes,
   { message: 'Field exceeds byte limit', params: { tooLarge: true } },
 );

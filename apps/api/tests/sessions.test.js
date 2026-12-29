@@ -9,6 +9,7 @@ import { createApp } from '../src/app.js';
 import { Session, TraceChunk } from '@bugnary/shared/models';
 import { User } from '../src/models/User.js';
 import { createSessionQueue, LOCAL_REDIS_URL } from '../src/queues/sessions.js';
+import { STRESS_CREATE_LIMIT } from '../src/routes/stressTests.js';
 import { CREATE_LIMIT } from '../src/routes/sessions.js';
 
 const secret = randomBytes(32);
@@ -38,7 +39,7 @@ beforeAll(async () => {
 }, 10000);
 
 beforeEach(() => {
-  api = request(createApp(secret, producer.enqueue));
+  api = request(createApp(secret, producer));
 });
 
 afterAll(async () => {
@@ -141,7 +142,7 @@ test('unavailable Redis marks the saved session failed and returns 503', async (
   const ended = once(disconnected.connection, 'end');
   disconnected.connection.disconnect();
   await ended;
-  api = request(createApp(secret, disconnected.enqueue));
+  api = request(createApp(secret, disconnected));
   const { body } = await create().expect(503);
   expect(body.status).toBe('failed');
   await fetchSession(body.id).expect(200, body);
@@ -204,4 +205,46 @@ test('slice validates a positive step, owner and published generation across chu
   expect(body.truncated).toBe(false);
   await Session.updateOne({ _id: session.id }, { status: 'running' });
   await get('?step=251').expect(404);
+});
+
+const stressPath = '/api/stress-tests';
+const stress = { code: 'solution', brute: 'reference', generator: 'generator', size: 5 };
+const postStress = (body, user = owner) => api.post(stressPath).set('Authorization', user.auth).send(body);
+
+test('stress jobs require login and restrict private results to the authenticated owner', async () => {
+  await api.post(stressPath).send(stress).expect(401);
+  const { body } = await postStress(stress).expect(201);
+  expect(body.status).toBe('queued');
+  const job = await producer.queue.getJob(body.id);
+  expect(job.data).toEqual({ stressTestId: body.id });
+  expect(job.name).toBe('stress');
+  const url = stressPath + '/' + body.id;
+  await api.get(url).expect(401);
+  await api.get(url).set('Authorization', other.auth).expect(404);
+  await api.get(url).set('Authorization', owner.auth).expect(200, { ...body, size: 5, tested: 0 });
+  await api.get(stressPath + '/invalid').set('Authorization', owner.auth).expect(400);
+});
+
+test.each([
+  [{ code: ' ' }, 400], [{ generator: '' }, 400], [{ brute: null }, 400],
+  [{ size: 0 }, 400], [{ size: 1.5 }, 400], [{ size: 100001 }, 400],
+  [{ size: '5' }, 400], [{ userId: 'spoofed' }, 400], [{ seeds: 999 }, 400],
+  [{ brute: 'a'.repeat(CODE_BYTES + 1) }, 413],
+])('stress payload validation case %#', async (changes, expected) => {
+  await postStress({ ...stress, ...changes }).expect(expected);
+});
+
+test('stress rate limit is per account', async () => {
+  for (let i = 0; i < STRESS_CREATE_LIMIT; i++) await postStress(stress).expect(201);
+  await postStress(stress).expect(429);
+  await postStress(stress, other).expect(201);
+});
+
+test('stress queue failure records a safe result', async () => {
+  const add = vi.spyOn(producer.queue, 'add').mockRejectedValueOnce(new Error('private details'));
+  try {
+    const { body } = await postStress(stress).expect(503);
+    const res = await api.get(stressPath + '/' + body.id).set('Authorization', owner.auth).expect(200);
+    expect(res.body).toMatchObject({ status: 'failed', message: 'Stress-test queue unavailable' });
+  } finally { add.mockRestore(); }
 });
