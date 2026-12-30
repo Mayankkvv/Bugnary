@@ -727,7 +727,7 @@ isolation still relies on the host kernel and Docker daemon.
 **Practice only. Do not use during live contests.**
 
 Paste code and input manually. Automatic page reading is deferred. The
-extension has no LeetCode access or content scripts and cannot detect contest
+extension has no LeetCode or Codeforces site access or content scripts and cannot detect contest
 pages. It sends your submission only when you click **Debug this**.
 
 1. Install the dependencies and set up the root `.env` as above. Start Docker
@@ -744,7 +744,7 @@ pages. It sends your submission only when you click **Debug this**.
 3. In Chrome 116 or later, visit `chrome://extensions`, turn on **Developer mode**,
    click **Load unpacked** and select **apps/extension/dist**. Pin Bugnary and
    click its toolbar icon to open the side panel.
-4. Log in. Paste [Two Sum](tests/samples/solution.cpp) into **Solution**.
+4. Log in. Choose **LeetCode · class Solution** and paste [Two Sum](tests/samples/solution.cpp) into **Solution**.
    Paste the following two lines into **Input**.
 
    ```text
@@ -776,6 +776,37 @@ extension test needs a separate Playwright Chrome for Testing installation.
 Run `npx.cmd playwright install chromium --no-shell` once, then
 `npm.cmd run test:e2e -- extension.spec.js` with the local data services
 running. It opens the actual panel document in an isolated browser profile.
+
+### Codeforces practice by manual paste
+
+Choose **Codeforces · main()** in **Program format**. Paste the full C++17
+[positive-sum example](tests/samples/codeforces_bug.cpp) into **Solution**
+and paste all test cases into **Input** as standard input.
+
+```text
+2
+2
+-2 -3
+3
+2 -1 5
+```
+
+Click **Debug this**, then **Open debugger**. Each case should sum only
+positive values. The expected answers are 0 and 7 on separate lines.
+The buggy program prints 1 and 8. Go to step 53 while the second case is
+still in scope and click `sum`. Follow the data arrows through steps 41
+and 34 to step 1 on line 7. Change `START` from 1 to 0 and submit again.
+
+| Pattern | Trace support |
+| --- | --- |
+| `<bits/stdc++.h>`, `using namespace std`, `endl`, `while (t--)` | Supported. The branch reads the old count. Each iteration has its own local lifetimes. |
+| Stream setup | Standalone `ios::sync_with_stdio(false)`, `ios_base::sync_with_stdio(0)`, `cin.tie(nullptr)` and `cin.tie(0)` keep their original calls. Arguments with side effects are rejected. |
+| `typedef` and `using` | File and block aliases for supported scalar, string and vector types. |
+| Global constants | Const `int` and `long long` before main with constant numeric initializers, including simple arithmetic on earlier constants. Traced once in the main frame. Mutable globals and conditional initializers are rejected. |
+| `std::sort` | Unsupported for arrays, vector iterators, reverse iterators and comparators. The tracer reports the call line because it cannot attribute the element moves. |
+
+Run `node --test tests/check_step42.mjs` after rebuilding the sandbox.
+It checks output against the original programs, dependencies and rejection lines.
 
 ## Debug a Solution method through the API
 
@@ -827,7 +858,7 @@ rewriter can instrument.
 
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
-| Program | One C++17 file with parameterless `main` or a `Solution` entry method, nested blocks, basic `cin` and `cout` | Global and static storage, general preprocessor directives, arbitrary headers and library calls |
+| Program | One C++17 file with parameterless `main` or a `Solution` entry method, nested blocks, basic `cin` and `cout`, limited global constants for `main` as above | Other global and static storage, general preprocessor directives, arbitrary headers and library calls |
 | Integers | Local `int` and `long long`, including const values, checked arithmetic, comparisons, scalar `+=` and `-=`, binary `min` and `max`, `abs` and `swap` | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments, nested assignments and `std::sort` |
 | Characters and strings | `char` and `std::string` values, mutable and const references, indexed bytes, input, concatenation, comparison and range loops | C-style character buffers, wide strings and other string methods such as `substr`, `find` and `erase` |
 | Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and free-function Boolean references |

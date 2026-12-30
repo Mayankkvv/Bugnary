@@ -11,8 +11,8 @@ p, small { color: #526765; margin: 3px 0 0; font-weight: 400 }
 small { font-size: 12px; display: block; margin-top: 14px }
 label { display: block; margin-top: 18px; font-weight: 600 }
 label small { float: right; margin-top: 2px }
-input, textarea, .run { border: 1px solid #ceded9; border-radius: 10px; padding: 12px; background: white }
-input, textarea { color: inherit; display: block; width: 100%; margin-top: 6px; font: 14px "Segoe UI", sans-serif }
+input, textarea, select, .run { border: 1px solid #ceded9; border-radius: 10px; padding: 12px; background: white }
+input, textarea, select { color: inherit; display: block; width: 100%; margin-top: 6px; font: 14px "Segoe UI", sans-serif }
 textarea { resize: vertical; font: 13px/1.55 Consolas, monospace; tab-size: 2 }
 :focus-visible { outline: 2px solid #26a77b; outline-offset: 2px }
 button { cursor: pointer; background: transparent; border: none; padding: 0; color: #076b54; font: 600 14px "Segoe UI", sans-serif }

@@ -6,6 +6,7 @@ import Run from './Run.jsx';
 export default function Panel() {
   const [token, setToken] = useState(undefined);
   const [code, setCode] = useState('');
+  const [site, setSite] = useState('leetcode');
   const [input, setInput] = useState('');
   const [job, setJob] = useState(null);
   const [pending, setPending] = useState(false);
@@ -62,7 +63,7 @@ export default function Panel() {
     setError('');
     setJob(null);
     try {
-      const body = { code, input, site: 'leetcode', language: 'C++17' };
+      const body = { code, input, site, language: 'C++17' };
       const data = await request('sessions', { token, body });
       if (!/^[a-f0-9]{24}$/.test(data.id)) throw new Error('Invalid session ID.');
       setJob(data);
@@ -81,13 +82,19 @@ export default function Panel() {
       <p className="practice">Practice only. Do not use during live contests.</p>
       {token ? <>
         <h1>Debug a solution</h1>
-        <p>Paste your C++17 class and one test case.</p>
+        <div>
+          <label htmlFor="program-format">Program format</label>
+          <select id="program-format" value={site} disabled={pending} onChange={e => setSite(e.target.value)}>
+            <option value="leetcode">LeetCode · class Solution</option>
+            <option value="codeforces">Codeforces · main()</option>
+          </select>
+        </div>
         <label>Solution
-          <textarea rows={11} spellCheck={false} placeholder="class Solution { … };" value={code}
+          <textarea rows={11} spellCheck={false} placeholder={site === 'leetcode' ? 'class Solution { … };' : 'int main() { … }'} value={code}
             disabled={pending} onChange={e => setCode(e.target.value)} />
         </label>
-        <label>Input <small>One argument per line</small>
-          <textarea rows={4} spellCheck={false} placeholder={'[2,7,11,15]\n9'} value={input}
+        <label>Input <small>{site === 'leetcode' ? 'One argument per line' : 'Standard input for all test cases'}</small>
+          <textarea rows={4} spellCheck={false} placeholder={site === 'leetcode' ? '[2,7,11,15]\n9' : '1\n3\n2 -1 5'} value={input}
             disabled={pending} onChange={e => setInput(e.target.value)} />
         </label>
         <button className="primary" disabled={pending || !code.trim()} onClick={debug}>

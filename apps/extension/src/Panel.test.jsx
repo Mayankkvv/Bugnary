@@ -65,6 +65,22 @@ async function paste() {
   fill(/Input/, '[1,2]\n3');
 }
 
+test('Codeforces format sends a full program and standard input only on click', async () => {
+  render(<Panel />);
+  await screen.findByLabelText('Program format');
+  fill('Program format', 'codeforces');
+  fill('Solution', 'int main(){}');
+  fill(/Input/, '2\n1\n3');
+  expect(fetch).not.toHaveBeenCalled();
+  reply({ id, status: 'queued' }, 201);
+  reply({ status: 'queued' });
+  click('Debug this');
+  await screen.findByText('Queued');
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    site: 'codeforces', language: 'C++17', code: 'int main(){}', input: '2\n1\n3',
+  });
+});
+
 test('only a click sends pasted text, follows this job and opens an ID-only URL', async () => {
   await paste();
   expect(fetch).not.toHaveBeenCalled();

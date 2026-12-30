@@ -83,6 +83,25 @@ test('manual extension submission opens the owner’s web debugger after login',
   await expect(panel.getByLabel('Email')).toBeVisible();
 });
 
+test('manual Codeforces practice accepts multiple cases without reading a page', async ({ signedInPanel }) => {
+  const { panel } = signedInPanel;
+  const code = await readFile(new URL('../samples/codeforces_bug.cpp', import.meta.url), 'utf8');
+  const posts = [];
+  panel.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/sessions')) posts.push(request.postDataJSON());
+  });
+  await panel.getByLabel('Program format').selectOption('codeforces');
+  await expect(panel.getByText(notice, { exact: true })).toBeVisible();
+  await panel.getByLabel('Solution').fill(code);
+  const input = '2\n2\n-2 -3\n3\n2 -1 5';
+  await panel.getByLabel(/Input/).fill(input);
+  expect(posts).toEqual([]);
+  await panel.getByRole('button', { name: 'Debug this' }).click();
+  await expect(panel.getByRole('status')).toHaveText('Done', { timeout: 45000 });
+  expect(posts).toEqual([{ site: 'codeforces', code, input, language: 'C++17' }]);
+  await expect(panel.getByRole('button', { name: 'Open debugger' })).toBeVisible();
+});
+
 test('panel reports unsupported signatures and bad arguments from the sandbox', async ({ signedInPanel }) => {
   const { panel } = signedInPanel;
   const debug = panel.getByRole('button', { name: 'Debug this' });

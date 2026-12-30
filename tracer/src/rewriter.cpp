@@ -88,6 +88,7 @@ class Instrumenter {
 
     std::string scalar(const VarDecl *v, SourceLocation loc) {
         if (sequences.count(v)) reject(loc, "array without subscript");
+        if (v->isFileVarDecl()) return "::" + v->getNameAsString();
         if (initialized.count(v) && !character(v->getType().getNonReferenceType())) return v->getNameAsString();
         return "bugnaryLog.checked(" + v->getNameAsString() + ", " + ref(v) +
                ", " + std::to_string(line(loc)) + ")";
@@ -520,6 +521,8 @@ class Instrumenter {
     }
 
     std::string ref(const VarDecl *v, std::string index = "", std::string column = "") {
+        if (v->isFileVarDecl())
+            return "{1, " + std::to_string(ids.at(v)) + ", \"" + v->getNameAsString() + "\"}";
         if (rangeRefs.count(v)) return rangeRefs.at(v);
         if (auto *p = dyn_cast<ParmVarDecl>(v); p && p->getType()->isReferenceType()) {
             auto owner = "bugnaryCaller.alias(" + std::to_string(p->getFunctionScopeIndex()) + ")";
@@ -1103,6 +1106,49 @@ class Instrumenter {
         if (editor.ReplaceText(ds->getSourceRange(), code)) reject(ds->getBeginLoc(), "text declaration");
     }
 
+    void validateAlias(const TypedefNameDecl *alias) {
+        auto type = alias->getUnderlyingType();
+        if (alias->getName().starts_with("bugnary") || type->isReferenceType() ||
+            !(scalarType(type) || stringType(type) || vectorInt(type) || vectorMatrix(type)))
+            reject(alias->getLocation(), "type alias " + typeName(type));
+    }
+
+    // Keep the actual stream setup in place. Only literal arguments and the
+    // standard cin receiver are inert with respect to traced program state.
+    bool streamSetup(const CallExpr *call) {
+        auto *fn = call->getDirectCallee();
+        if (!fn || !sm.isInSystemHeader(fn->getLocation()) || call->getNumArgs() != 1) return false;
+        auto *arg = call->getArg(0)->IgnoreParenImpCasts();
+        if (fn->getQualifiedNameAsString() == "std::ios_base::sync_with_stdio" &&
+            isa<DeclRefExpr>(call->getCallee()->IgnoreParenImpCasts()))
+            return isa<CXXBoolLiteralExpr, IntegerLiteral>(arg);
+        auto *method = dyn_cast<CXXMemberCallExpr>(call);
+        if (!method || fn->getNameAsString() != "tie") return false;
+        auto *object = dyn_cast<DeclRefExpr>(method->getImplicitObjectArgument()->IgnoreParenImpCasts());
+        return object && object->getDecl()->getQualifiedNameAsString() == "std::cin" &&
+               (isa<CXXNullPtrLiteralExpr, GNUNullExpr>(arg) ||
+                (isa<IntegerLiteral>(arg) && cast<IntegerLiteral>(arg)->getValue().isZero()));
+    }
+
+    // Initializers run before main. Capture their existing values and only
+    // accept expressions for which every referenced constant is always read.
+    void constantReads(const Expr *expr, Reads &reads) {
+        auto *e = expr->IgnoreParenImpCasts();
+        if (isa<IntegerLiteral, FloatingLiteral, CharacterLiteral, CXXBoolLiteralExpr>(e)) return;
+        if (isa<DeclRefExpr>(e)) {
+            reads.push_back(ref(variable(e)));
+            return;
+        }
+        if (auto *op = dyn_cast<UnaryOperator>(e); op &&
+            (op->getOpcode() == UO_Minus || op->getOpcode() == UO_Plus))
+            return constantReads(op->getSubExpr(), reads);
+        if (auto *op = dyn_cast<BinaryOperator>(e); op && (op->isAdditiveOp() || op->isMultiplicativeOp())) {
+            constantReads(op->getLHS(), reads);
+            return constantReads(op->getRHS(), reads);
+        }
+        reject(e->getExprLoc(), "global initializer");
+    }
+
     void statement(const Stmt *stmt, bool outer = false) {
         if (auto *clean = dyn_cast<ExprWithCleanups>(stmt)) return statement(clean->getSubExpr());
         auto loc = stmt->getBeginLoc();
@@ -1132,6 +1178,10 @@ class Instrumenter {
             std::string text;
             const VarDecl *previous = nullptr;
             for (auto *decl : ds->decls()) {
+                if (auto *alias = dyn_cast<TypedefNameDecl>(decl)) {
+                    validateAlias(alias);
+                    continue;
+                }
                 auto *v = dyn_cast<VarDecl>(decl);
 
                 if (v && v->getType()->isPointerType()) reject(v->getLocation(), "pointer");
@@ -1231,6 +1281,7 @@ class Instrumenter {
         } else if (auto *ret = dyn_cast<ReturnStmt>(stmt)) {
             returnStatement(ret);
         } else if (auto *call = dyn_cast<CallExpr>(stmt)) {
+            if (streamSetup(call)) return;
             Reads reads;
             auto *fn = call->getDirectCallee();
             bool swap = fn && fn->isInStdNamespace() && fn->getNameAsString() == "swap" &&
@@ -1333,10 +1384,26 @@ public:
             work.push_back(decl);
         }
         if (required && !entry) reject(sm.getLocForStartOfFile(file), "missing class Solution");
+        std::string globals;
         for (auto *decl : work) {
             if (mode != Mode::Trace && decl != entry) continue;
-            if (auto *global = dyn_cast<VarDecl>(decl))
-                reject(global->getLocation(), "global " + typeName(global->getType()));
+            if (auto *alias = dyn_cast<TypedefNameDecl>(decl)) {
+                validateAlias(alias);
+                continue;
+            }
+            if (auto *global = dyn_cast<VarDecl>(decl)) {
+                auto type = global->getType();
+                if (entry || found || !integer(type) || !type.isConstQualified() || type.isVolatileQualified() ||
+                    global->hasAttrs() || global->getTLSKind() != VarDecl::TLS_None ||
+                    global->getName().starts_with("bugnary") || !global->hasInit() ||
+                    !global->hasConstantInitialization())
+                    reject(global->getLocation(), "global " + typeName(type));
+                Reads reads;
+                constantReads(global->getInit(), reads);
+                ids.emplace(global, ids.size() + 1);
+                globals += log(global, global->getLocation(), reads);
+                continue;
+            }
             if (isa<TemplateDecl>(decl)) reject(decl->getLocation(), "template");
             auto *fn = dyn_cast<FunctionDecl>(decl);
             if (!fn || !fn->getIdentifier() || fn->hasAttrs() || fn->isVariadic() ||
@@ -1389,7 +1456,7 @@ public:
             std::string setup;
             if (fn->isMain()) {
                 found = true;
-                setup = "\n    ::trace::Runtime bugnaryLog(\"trace.jsonl\");";
+                setup = "\n    ::trace::Runtime bugnaryLog(\"trace.jsonl\");" + globals;
             } else {
                 setup = "\n    auto &bugnaryLog = bugnaryCaller.log;\n    ::trace::Runtime::Frame "
                         "bugnaryFrame(bugnaryCaller, " + std::to_string(line(body->getRBracLoc())) +
