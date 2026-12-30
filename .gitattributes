@@ -1,1 +1,3 @@
 tracer/run.sh text eol=lf
+# The extension test compares the pasted source with the browser's LF text.
+tests/samples/codeforces_bug.cpp text eol=lf
