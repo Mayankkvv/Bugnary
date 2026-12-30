@@ -14,10 +14,12 @@ const sessionSchema = new mongoose.Schema({
   output: { type: String, maxlength: 1024 * 1024 },
   status: { type: String, enum: SESSION_STATES, default: 'queued', required: true },
   traceChunkCount: { type: Number, min: 0 },
+  traceExpiredAt: Date,
   error: { type: String, default: null, maxlength: MAX_ERROR_LENGTH },
   createdAt: { type: Date, default: Date.now, immutable: true },
 });
 
+sessionSchema.index({ traceExpiredAt: 1, createdAt: 1 });
 export const Session = mongoose.model('Session', sessionSchema);
 
 const mismatchCase = new mongoose.Schema({

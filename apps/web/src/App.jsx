@@ -16,6 +16,7 @@ function Auth({ signedIn, expired }) {
   async function submit(event) {
     event.preventDefault();
     const body = Object.fromEntries(new FormData(event.currentTarget));
+    if (!body.inviteCode) delete body.inviteCode;
     setPending(true);
     setError('');
     try {
@@ -40,6 +41,10 @@ function Auth({ signedIn, expired }) {
         <p>{register ? 'Get started with Bugnary.' : 'Log in to your Bugnary workspace.'}</p>
         {register && <label>Name<div className="field"><User />
           <input name="name" required maxLength={100} autoComplete="name" placeholder="Your name" />
+        </div></label>}
+        {register && <label>Invitation code<div className="field"><LockKeyhole />
+          <input name="inviteCode" type="password" autoComplete="off" maxLength={256}
+            placeholder="Enter your code if required" />
         </div></label>}
         <label>Email address<div className="field"><Mail />
           <input name="email" type="email" required autoComplete="email" placeholder="you@example.com" />

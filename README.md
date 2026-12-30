@@ -2,6 +2,121 @@
 
 A debugger that shows why a C++ submission gives a wrong answer.
 
+## Single-host production configuration
+
+[compose.production.yml](compose.production.yml) is separate from the
+development stack. Caddy serves the built React files and reverse proxies
+`/api/*` and `/socket.io/*` to one API instance. Only Caddy publishes ports.
+It defaults to loopback. The API and worker connect to an authenticated
+MongoDB database and password-protected Redis over an internal network.
+The worker has no HTTP listener or published ports. Its separate outbound
+network permits Codeforces imports. Sandbox jobs still have no network.
+
+### Local verification
+
+Use Docker Engine with Linux containers, cgroup v2, Docker Compose v2 and
+the Node/npm prerequisites below. On Linux export `DOCKER_GID` in the
+test shell with the group ID described below. The local smoke test uses the existing
+sandbox image. Run the following from the root.
+
+```sh
+npm ci
+docker build -t bugnary-dev -f tracer/Dockerfile.dev tracer
+docker build --network none -t bugnary-sandbox:step12 -f sandbox/Dockerfile .
+node tests/production.mjs
+node tests/production.mjs --client-close
+node tests/extension-config.mjs
+```
+
+The first test builds an isolated Compose project, creates random credentials
+and uses only loopback ports 18080 and 18443. It verifies Caddy's local
+certificate with that project's CA, checks the invite and rate limits,
+stops the worker to fill the queue, restarts it and checks a real trace
+and live status. It checks exit codes and logs, then removes only that test
+project and its disposable volumes. The default leaves the socket connected
+at shutdown. The second run starts closing the client first. The last test builds the extension
+in memory with example origins. Neither test requires a public domain.
+
+### Server preparation and settings
+
+Use a dedicated Linux x86-64 host with [AVX for MongoDB](https://www.mongodb.com/docs/manual/administration/production-notes/),
+cgroup v2, CPU, memory, swap and PID controllers, and a local Docker daemon.
+For light, invitation-only use, start with 2 vCPU, 4 GiB RAM and an 80 GiB SSD.
+Prefer 4 vCPU, 8 GiB and 160 GiB for builds alongside the services.
+These are estimates for one worker. Measure free disk space, queue delay,
+trace growth, OOM events and compilation time before increasing load.
+
+Use `.env.example` as the key list. Keep a private `.env.production` with
+owner-only permissions, outside image layers and backups of source code.
+Use different random hex strings of at least 32 random bytes each for
+`MONGO_ROOT_PASSWORD`, `MONGO_APP_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET`
+and `INVITE_CODE`. Only MongoDB receives the root password. On first launch
+[the initializer](ops/init-mongo.js) creates an application user with
+read/write access only to the Bugnary database. To rotate MongoDB passwords,
+update the database users as well as the environment file. Initialization
+does not run again on existing volumes. Never share resolved Compose output
+or raw container inspections, which can include secrets.
+
+| Setting | Meaning and default |
+| --- | --- |
+| `PUBLIC_HOST` | Bare hostname, default `localhost`. [Caddy HTTPS](https://caddyserver.com/docs/automatic-https) uses a local CA for localhost. Public certificates require a real domain and correct DNS. |
+| `BIND_ADDRESS`, `HTTP_PORT`, `HTTPS_PORT` | Default `127.0.0.1`, 80 and 443. Keep local tests on loopback. On a future public host, publish only the proxy and restrict administrator access separately. |
+| `DOCKER_GID` | Numeric group owning the Linux socket, from `stat -c %g /var/run/docker.sock`. Default 0 for local Docker Desktop. |
+| `PORT`, `WEB_ORIGIN`, `MONGO_URI`, `REDIS_URL` | Direct Node launches. Production Compose sets the internal URIs, port 3000 and browser origin derived from the proxy. |
+| `VITE_API_URL` | Public web build origin for HTTP and Socket.IO. Blank uses the current origin. |
+| `EXTENSION_API_URL`, `EXTENSION_WEB_URL` | Set both to the HTTPS proxy origin for a production panel. No paths, credentials or wildcards. Defaults are the development API and web app. Rebuild the extension and reload it after changes. |
+| `REQUESTS_PER_MINUTE`, `AUTH_PER_MINUTE` | Production Express requests per IP, default 300, with a shared registration and login cap of 10. HTTP 429 indicates throttling. Limits reset on API restart. Keep one API instance behind exactly one trusted proxy. |
+| `QUEUE_LIMIT` | Default 50 across sessions, stress jobs and imports. Includes active, waiting, paused, delayed and reserved work. Admission checks run atomically in Redis. A crashed reservation expires after 30 seconds. A full queue returns HTTP 503. |
+| `TRACE_RETENTION_DAYS` | Production defaults to 7 days from session creation. Direct development runs clean up only when configured. The worker removes up to 100 old terminal sessions' trace chunks each minute. The owner gets HTTP 410 for expired traces. Submitted source, input, outputs, metadata, mistakes and backups have separate lifetimes. |
+| `SLICE_MAX_DEPTH`, `SLICE_MAX_SIZE` | Default 64 links and 256 steps. |
+| `SANDBOX_RUNTIME` | Default `runc`. Optional `runsc` requires separate validation below. |
+
+Registration requires `inviteCode` when the private invite is set. Production
+requires it. Give invited users only that code. It is reusable until rotated.
+The API checks the supplied code before password hashing and never stores it
+on the user. Only public origin settings belong in browser builds.
+
+### Operations and limits
+
+Validate configuration without printing resolved credentials with
+`docker compose --env-file .env.production -f compose.production.yml config --quiet`.
+For a prepared host the corresponding Compose commands are `up -d --build --wait`,
+`ps`, `logs --tail=50 api worker` and `stop`, with the same file flags.
+Back up MongoDB, Redis and Caddy data securely. Test restoration separately.
+Avoid removing persistent volumes. Health checks cover the proxy, the API's
+database and Redis availability, the worker heartbeat and image access,
+MongoDB and Redis. Containers use `unless-stopped`. Monitor unhealthy
+services explicitly because a failed health probe alone does not restart them.
+
+The API logs status and duration without URLs, headers or bodies. Worker
+logs use fixed messages and aggregate cleanup counts. Database and proxy
+request logs are disabled. Docker rotates API and worker logs. Keep
+diagnostic dumps private. SIGTERM stops new work and allows active requests
+and worker jobs to drain. The API releases lingering WebSocket upgrades
+after a two-second closing handshake window. The API has 40 seconds and the worker 3 minutes
+of Compose stop grace. For long imports, wait for the queue to drain first.
+
+**Docker socket risk.** Only the worker mounts the Docker socket. A process
+with [Docker daemon control](https://docs.docker.com/engine/security/) can
+mount host files and start privileged containers. Treat a worker compromise
+as potential host takeover, including the other services and their secrets.
+A non-root container user does not remove this authority. Keep Docker off
+public TCP ports. Prefer a dedicated sandbox machine for untrusted workloads.
+Never mount the socket or project in a submitted program's container.
+
+**gVisor evaluation.** [Install runsc](https://gvisor.dev/docs/user_guide/install/)
+on Linux 5.9+ and [register it with Docker](https://gvisor.dev/docs/user_guide/quick_start/docker/).
+On a VM, try [systrap](https://gvisor.dev/docs/architecture_guide/platforms/)
+first. It does not require nested KVM. Confirm that Docker lists runsc.
+Before accepting submissions, use an isolated staging host to run
+`SANDBOX_RUNTIME=runsc node sandbox/test.js` and the tracer, worker and
+browser checks under the same runtime. The sandbox verifies real cgroup
+files, procfs, mount flags, syscall filtering and limits before uploading
+source. Virtualized kernel interfaces may differ. Failed checks must block
+execution. Do not bypass them or increase limits. Measure Clang overhead,
+especially under the 15-second compile and 256 MiB ceilings. gVisor does
+not protect the host from a compromised Docker controller.
+
 ## Bugnary API
 
 Use Node.js 22.22.2+, 24.15+ or 26+ and Docker Compose for all workspaces
@@ -39,14 +154,14 @@ precedence. Run `npm start` to connect to MongoDB and start the API.
 
 Open [GET /api/health](http://localhost:3000/api/health) while the server
 is running. A healthy API returns HTTP 200 and `{"status":"ok"}`. This
-checks the API process only. Unknown routes return JSON with HTTP 404,
+checks MongoDB connection state and Redis availability in the running API. Unknown routes return JSON with HTTP 404,
 and malformed JSON returns HTTP 400. Error responses omit stack traces.
 
 ### Authentication
 
 | Method and path | Request | Success |
 | --- | --- | --- |
-| `POST /api/auth/register` | JSON with `name`, `email`, `password` and optional `codeforcesHandle` | 201 with `user` and `token` |
+| `POST /api/auth/register` | JSON with `name`, `email`, `password`, optional `codeforcesHandle` and `inviteCode` when enabled | 201 with `user` and `token` |
 | `POST /api/auth/login` | JSON with `email` and `password` | 200 with `user` and `token` |
 | `GET /api/auth/me` | `Authorization: Bearer <token>` | 200 with the current `user` |
 
@@ -764,14 +879,17 @@ keeps the JWT in `chrome.storage.session`. Only the session ID travels in the
 debugger URL. Log out separately in the panel and web tab. If the API is
 offline, start it and submit again. Closing the panel discards the draft.
 
-The API and Socket.IO accept browser origins only from
+In development, the API and Socket.IO accept browser origins only from
 `http://127.0.0.1:5173` and
 `chrome-extension://fgcegcnpihpjjjphcjmadbdgolkkedif`. The public manifest
-key pins the unpacked ID. Clients without an Origin header still need a JWT
-for protected requests. Chrome host permissions cover HTTP localhost across
+key pins the unpacked ID. Production replaces the development web origin
+with the configured HTTPS web origin. Clients without an Origin header still need a JWT
+for protected requests. By default Chrome host permissions cover HTTP localhost across
 ports. The built extension's connection policy limits HTTP and WebSocket
 traffic to the local API port (default 3000). After changing `PORT` or
-extension files, rebuild and click **Reload** on the extension card.
+extension files, rebuild and click **Reload** on the extension card. A custom
+API build scopes permission to its configured API host and restricts HTTP
+and socket connections to that origin's exact port.
 
 Run `npm.cmd test -w @bugnary/extension` for panel tests. The unpacked
 extension test needs a separate Playwright Chrome for Testing installation.

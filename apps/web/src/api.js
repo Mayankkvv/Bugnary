@@ -1,5 +1,8 @@
+export const apiOrigin = import.meta.env.VITE_API_URL || '';
+
 export async function request(path, { token, body, signal, expire, chunk, method } = {}) {
-  const res = await fetch('/api/' + path, {
+  const res = await fetch(apiOrigin + '/api/' + path, {
+    redirect: 'error',
     method: method ?? (body ? 'POST' : 'GET'),
     headers: {
       ...(token && { Authorization: 'Bearer ' + token }),
@@ -10,6 +13,7 @@ export async function request(path, { token, body, signal, expire, chunk, method
   });
   if (res.status === 401 && token) expire();
   if (chunk && res.status === 404) return null;
+  if (chunk && res.status === 410) throw Object.assign(new Error('Trace expired'), { expiredTrace: true });
   if (res.status === 204) return;
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) {

@@ -117,7 +117,9 @@ export async function withSandbox(overrides, task, until = Infinity) {
   let phase = 'setup';
   try {
     const setup = args => control(args, until);
-    await setup(['run', '-d', '--rm', '--name', name, ...flags,
+    const runtime = process.env.SANDBOX_RUNTIME || 'runc';
+    if (!['runc', 'runsc'].includes(runtime)) throw new Error('Invalid sandbox runtime');
+    await setup(['run', '-d', '--rm', '--name', name, '--runtime=' + runtime, ...flags,
       '--env=BUGNARY_TRACE_LIMIT=' + limits.traceEvents, image]);
     await verify(name, setup);
     const deadline = performance.now() + limits.compileMs;

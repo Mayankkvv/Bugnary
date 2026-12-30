@@ -21,6 +21,7 @@ async function request(path, token, body) {
 async function demo() {
   const { token } = await request('auth/register', null, {
     name: 'Demo', email: randomUUID() + '@example.org', password: randomUUID(),
+    inviteCode: process.env.INVITE_CODE || undefined,
   });
   console.log('Test user registered');
   const socket = io(base, { auth: { token }, autoConnect: false, reconnection: false });

@@ -11,6 +11,7 @@ import {
 } from '@bugnary/shared/models';
 import { createApiServer } from '../../api/src/socket.js';
 import { createSessionQueue } from '../../api/src/queues/sessions.js';
+import { cleanTraces, retentionDays } from '../src/retention.js';
 import { createWorker } from '../src/worker.js';
 
 const database = 'bugnary_delete_test_' + randomUUID().replaceAll('-', '');
@@ -53,6 +54,34 @@ function remove(account, body = { password: account.password }) {
   expect(mongoose.connection.name).toBe(database);
   return api.delete(path).set('Authorization', account.auth).send(body);
 }
+
+test('retention clears only old terminal traces, including earlier attempts, once', async () => {
+  const owner = await temporary();
+  const other = await temporary();
+  const now = new Date('2025-03-08T00:00:00Z');
+  const create = (status, age) => Session.create({ site: 'web', language: 'C++17', code: 'int main(){}', userId: owner.id,
+    status, createdAt: new Date(now.getTime() - age * 86400000) });
+  const old = await create('done', 8);
+  const boundary = await create('runtime_error', 7);
+  const running = await create('running', 10);
+  for (const session of [old, boundary, running])
+    await TraceChunk.create({ sessionId: session.id, index: 0, generation: 0, events: [{ step: 1 }] });
+  await TraceChunk.create({ sessionId: old.id, index: 1, generation: 1, events: [{ step: 251 }] });
+  expect(() => retentionDays({ TRACE_RETENTION_DAYS: '-1' })).toThrow();
+  expect(await cleanTraces(retentionDays({ TRACE_RETENTION_DAYS: '7' }), now)).toBe(1);
+  expect(await cleanTraces(7, now)).toBe(0);
+  expect(await TraceChunk.countDocuments({ sessionId: old.id })).toBe(0);
+  for (const session of [boundary, running])
+    expect(await TraceChunk.countDocuments({ sessionId: session.id })).toBe(1);
+  const base = '/api/sessions/' + old.id;
+  await api.get(base).set('Authorization', owner.auth).expect(200);
+  for (const suffix of ['/trace?chunk=0', '/slice?step=1']) {
+    await api.get(base + suffix).set('Authorization', owner.auth).expect(410);
+    await api.get(base + suffix).set('Authorization', other.auth).expect(404);
+  }
+  await remove(owner).expect(204);
+  await remove(other).expect(204);
+});
 
 async function seed(account) {
   const userId = account.id;

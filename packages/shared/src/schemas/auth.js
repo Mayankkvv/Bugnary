@@ -12,6 +12,7 @@ const credentials = {
 export const loginSchema = z.strictObject(credentials);
 export const registerSchema = z.strictObject({
   ...credentials,
+  inviteCode: z.string().max(256).optional(),
   name: z.string().trim().min(1).max(100),
   codeforcesHandle: handleSchema.optional(),
 });

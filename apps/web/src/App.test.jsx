@@ -36,6 +36,7 @@ test.each(['login', 'register'])('%s authenticates the socket and logout clears 
   if (route === 'register') {
     click('Create account');
     fill('Name', 'Tester');
+    fill('Invitation code', 'test-only');
   }
   fill('Email address', 'tester@example.org');
   fill('Password', 'sample-password');
@@ -43,6 +44,7 @@ test.each(['login', 'register'])('%s authenticates the socket and logout clears 
   click(route === 'login' ? 'Log in' : 'Create account');
   await screen.findByText('New submission');
   expect(fetch.mock.calls[0][0]).toBe('/api/auth/' + route);
+  expect(JSON.parse(fetch.mock.calls[0][1].body).inviteCode).toBe(route === 'register' ? 'test-only' : undefined);
   expect(sessionStorage.getItem(key)).toBe('test');
   expect(io).toHaveBeenCalledWith(expect.objectContaining({ auth: { token: 'test' } }));
   click('Log out');
@@ -191,6 +193,15 @@ async function showTrace(data = events, status = 'done') {
   emit(status, status === 'runtime_error' ? 'out_of_bounds at line 2' : null);
   return screen.findByRole('slider');
 }
+
+test('expired trace data gives a clear reason to rerun', async () => {
+  queued();
+  await submit();
+  reply({ error: 'Trace expired' }, 410);
+  emit('done');
+  await screen.findByText(/Trace expired. Run the code again/);
+  expect(screen.queryByRole('slider')).toBeNull();
+});
 
 test('buttons and slider select event details, highlight and scroll the submitted line', async () => {
   const scroll = vi.fn();

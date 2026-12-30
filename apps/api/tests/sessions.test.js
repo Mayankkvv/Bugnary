@@ -57,6 +57,30 @@ afterAll(async () => {
   }
 });
 
+test('concurrent producers share a bounded queue for sessions, stress and imports', async () => {
+  const name = database + '_capacity';
+  const first = createSessionQueue(LOCAL_REDIS_URL, name, 2);
+  const second = createSessionQueue(LOCAL_REDIS_URL, name, 2);
+  try {
+    await Promise.all([first.queue.waitUntilReady(), second.queue.waitUntilReady()]);
+    const results = await Promise.allSettled([first.enqueue('session1'), second.enqueueImport('import1'),
+      first.enqueueStress('stress1'), second.enqueue('session2')]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(2);
+    expect(results.filter(r => r.reason?.code === 'QUEUE_FULL')).toHaveLength(2);
+    const jobs = await first.queue.getWaiting();
+    expect(jobs).toHaveLength(2);
+    await jobs[0].remove();
+    await second.enqueueStress('stress2');
+    expect(await second.queue.getWaitingCount()).toBe(2);
+  } finally {
+    await first.queue.obliterate({ force: true });
+    for (const producer of [first, second]) {
+      await producer.queue.close();
+      producer.connection.disconnect();
+    }
+  }
+});
+
 function create(body = submission, account = owner) {
   return api.post('/api/sessions').set('Authorization', account.auth).send(body);
 }

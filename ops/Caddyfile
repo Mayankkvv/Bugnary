@@ -1,0 +1,33 @@
+{
+    admin off
+    log default {
+        output discard
+    }
+}
+
+:8080 {
+    respond /health 200
+}
+
+{$PUBLIC_HOST} {
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Frame-Options DENY
+        -Server
+    }
+    @backend path /api/* /socket.io/*
+    handle @backend {
+        request_body {
+            max_size 2MB
+        }
+        reverse_proxy api:3000 {
+            header_up X-Forwarded-For {remote_host}
+        }
+    }
+    handle {
+        root * /srv
+        try_files {path} /index.html
+        file_server
+    }
+}

@@ -10,7 +10,7 @@ export const CREATE_LIMIT = 10;
 function ownedTrace(id, userId) {
   return Session.findOne({
     _id: id, userId, status: { $in: ['done', 'runtime_error'] },
-  }).select('_id __v traceChunkCount').lean();
+  }).select('_id __v traceChunkCount traceExpiredAt').lean();
 }
 
 export function sessionsRouter(secret, enqueue, notify) {
@@ -39,9 +39,9 @@ export function sessionsRouter(secret, enqueue, notify) {
     notify?.(session);
     try {
       await enqueue(session.id);
-    } catch {
+    } catch (err) {
       session.status = 'failed';
-      session.error = 'Session queue unavailable';
+      session.error = err.code === 'QUEUE_FULL' ? 'Queue full. Try again later.' : 'Session queue unavailable';
       await session.save();
       notify?.(session);
       return res.status(503).json({ id: session.id, status: session.status, error: session.error });
@@ -74,6 +74,7 @@ export function sessionsRouter(secret, enqueue, notify) {
     const query = traceQuerySchema.safeParse(req.query);
     if (!id.success || !query.success) return res.status(400).json({ error: 'Invalid trace request' });
     const owner = await ownedTrace(id.data, req.user._id);
+    if (owner?.traceExpiredAt) return res.status(410).json({ error: 'Trace expired' });
     if (owner) {
       const chunk = await TraceChunk.findOne({
         sessionId: owner._id, generation: owner.__v, index: query.data.chunk,
@@ -97,6 +98,7 @@ export function sessionsRouter(secret, enqueue, notify) {
     const query = sliceQuerySchema.safeParse(req.query);
     if (!id.success || !query.success) return res.status(400).json({ error: 'Invalid slice request' });
     const owner = await ownedTrace(id.data, req.user._id);
+    if (owner?.traceExpiredAt) return res.status(410).json({ error: 'Trace expired' });
     if (!owner) return res.status(404).json({ error: 'Slice not found' });
 
     // Load only referenced chunks from the published attempt, once per request.

@@ -25,10 +25,11 @@ export function codeforcesRouter(secret, enqueue) {
     }
     try {
       await enqueue(task.id);
-    } catch {
+    } catch (err) {
       await CodeforcesImport.updateOne({ _id: task.id, status: 'queued' },
         { status: 'failed', error: 'queue_unavailable' });
-      return res.status(503).json({ id: task.id, error: 'Import queue unavailable' });
+      return res.status(503).json({ id: task.id,
+        error: err.code === 'QUEUE_FULL' ? 'Queue full. Try again later.' : 'Import queue unavailable' });
     }
     res.status(202).json({ id: task.id, status: 'queued' });
   }));

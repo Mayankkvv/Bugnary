@@ -1,8 +1,8 @@
 const defaults = { maxDepth: 64, maxSize: 256 };
 
 export function sliceLimits(env) {
-  const maxDepth = Number(env.SLICE_MAX_DEPTH ?? defaults.maxDepth);
-  const maxSize = Number(env.SLICE_MAX_SIZE ?? defaults.maxSize);
+  const maxDepth = Number(env.SLICE_MAX_DEPTH || defaults.maxDepth);
+  const maxSize = Number(env.SLICE_MAX_SIZE || defaults.maxSize);
   if (!Number.isSafeInteger(maxDepth) || maxDepth < 0 ||
       !Number.isSafeInteger(maxSize) || maxSize < 1) {
     throw new Error('Invalid slice limits');

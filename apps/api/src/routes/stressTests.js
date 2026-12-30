@@ -26,8 +26,8 @@ export function stressTestsRouter(secret, enqueue) {
     const test = await StressTest.create({ ...parsed.data, userId: req.user._id });
     try {
       await enqueue(test.id);
-    } catch {
-      const message = 'Stress-test queue unavailable';
+    } catch (err) {
+      const message = err.code === 'QUEUE_FULL' ? 'Queue full. Try again later.' : 'Stress-test queue unavailable';
       await StressTest.updateOne({ _id: test.id, status: 'queued' }, { status: 'failed', message });
       return res.status(503).json({ id: test.id, error: message });
     }

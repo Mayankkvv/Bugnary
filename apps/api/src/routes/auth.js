@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
@@ -5,7 +6,7 @@ import { loginSchema, registerSchema, saveHandleSchema } from '@bugnary/shared';
 import { User } from '../models/User.js';
 import { requireAuth } from '../middleware/auth.js';
 
-export function authRouter(secret) {
+export function authRouter(secret, invite = process.env.INVITE_CODE) {
   const router = Router();
   const account = user => ({
     user: user.toJSON(),
@@ -15,7 +16,13 @@ export function authRouter(secret) {
   router.post('/register', async (req, res) => {
     const input = registerSchema.safeParse(req.body);
     if (!input.success) return res.status(400).json({ error: 'Invalid registration' });
-    const { password, ...profile } = input.data;
+    const { password, inviteCode, ...profile } = input.data;
+    if (invite) {
+      const supplied = Buffer.from(inviteCode ?? '');
+      const expected = Buffer.from(invite);
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
+        return res.status(403).json({ error: 'A valid invitation code is required' });
+    }
     const passwordHash = await bcrypt.hash(password, 12);
     try {
       const user = await User.create({ ...profile, passwordHash });
