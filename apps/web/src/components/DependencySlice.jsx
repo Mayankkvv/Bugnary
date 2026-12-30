@@ -3,8 +3,22 @@ import { ArrowRight, X } from 'lucide-react';
 import { request } from '../api.js';
 import { displayValue } from '../displayValue.js';
 
+function sortDetails(event, groups) {
+  const labels = positions => positions.slice(0, 5).map(i => event.target + '[' + i + ']').join(', ') +
+    (positions.length > 5 ? ' and ' + (positions.length - 5) + ' more' : '');
+  return <>Sort {event.direction}
+    {groups?.slice(0, 12).map(({ before, after }) =>
+      <span key={after[0]}> · {labels(after)} = {event.value[after[0]]}
+        {!before.length ? ' · Source unavailable' : before.length > 1
+          ? ' · Equal values cannot be distinguished. Possible sources include ' + labels(before)
+          : before[0] === after[0] ? ' · Stayed in place' : ' · Moved from ' + labels(before)}
+      </span>)}
+    {groups?.length > 12 && ' · Showing 12 of ' + groups.length + ' values'}
+  </>;
+}
+
 export default function DependencySlice({ selection, events, sessionId, token, expire, index, select, close }) {
-  const { step, target } = selection;
+  const { step, target, cell } = selection;
   const [slice, setSlice] = useState(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -14,13 +28,14 @@ export default function DependencySlice({ selection, events, sessionId, token, e
     if (!step) return;
     const controller = new AbortController();
     const { signal } = controller;
-    request('sessions/' + sessionId + '/slice?step=' + step, { token, expire, signal })
+    const query = '?step=' + step + (cell == null ? '' : '&index=' + cell);
+    request('sessions/' + sessionId + '/slice' + query, { token, expire, signal })
       .then(data => {
         if (!signal.aborted) setSlice(data);
       })
       .catch(() => { if (!signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [step, sessionId, token, expire, attempt]);
+  }, [step, cell, sessionId, token, expire, attempt]);
 
   useEffect(() => {
     panel.current?.scrollIntoView?.({ block: 'nearest' });
@@ -58,12 +73,13 @@ export default function DependencySlice({ selection, events, sessionId, token, e
               <button className="slice-item" aria-current={index === position ? 'step' : undefined}
                 onClick={() => select(position)}>
                 <span>Step {n}</span>{' '}<span>Line {event.line}</span>{' '}
-                <code>{event.type === 'declare' && ['vector', 'string'].includes(event.kind)
+                <code>{event.type === 'sort' ? sortDetails(event, slice.sorts?.[n])
+                  : event.type === 'declare' && ['vector', 'string'].includes(event.kind)
                   ? event.target + '.size() = ' + (event.size ?? event.rows)
                   : event.target + ' = ' + displayValue(event.value, event.kind)}</code>{' '}
                 {event.operation && <small>{event.operation} · size {event.newSize}</small>}
                 <span className="links">
-                  {n === step && <small>Selected write</small>}
+                  {n === step && <small>{event.type === 'sort' ? 'Selected sort' : 'Selected write'}</small>}
                   {outgoing.get(n)?.map(({ kind, to }) =>
                     <small key={kind + to} className={kind}>{kind} <ArrowRight /> Step {to}</small>)}
                 </span>

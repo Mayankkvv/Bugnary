@@ -2,23 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { backwardSlice } from '../apps/api/src/services/backwardSlice.js';
-import { withSandbox } from '../sandbox/container.js';
+import { compare } from './compare_trace.mjs';
 import { runJob } from '../sandbox/runner.js';
-
-async function compare(code, input, expected) {
-  const original = await withSandbox({}, async ({ compile, run }) => {
-    const build = await compile(['clang++', '-std=c++17', '-x', 'c++', '-', '-o', '/tmp/original'], code);
-    assert.equal(build.code, 0, build.err.toString());
-    const result = await run(['/tmp/original'], input);
-    assert.equal(result.code, 0);
-    return result.out.toString();
-  });
-  assert.equal(original, expected);
-  const job = await runJob({ code, input, site: 'codeforces' });
-  assert.equal(job.status, 'done', job.error);
-  assert.equal(job.output, original);
-  return job.trace;
-}
 
 test('two cases use pre-decrement values and the second sum reaches the bad constant', async () => {
   const code = await readFile(new URL('samples/codeforces_bug.cpp', import.meta.url), 'utf8');
@@ -54,14 +39,15 @@ test('constant dependencies survive a helper frame and local shadowing', async (
   assert.ok(lines.includes(2) && lines.includes(3) && !lines.includes(7));
 });
 
-for (const call of ['sort(v.begin(), v.end())', 'std::sort(v.rbegin(), v.rend())',
-  'sort(a, a + 3)', 'sort(v.begin(), v.end(), greater<int>())']) {
+for (const call of ['sort(v.begin() + 1, v.end())', 'std::sort(v.begin(), v.end() - 1)',
+  'sort(a, a + 3)', 'sort(v.begin(), v.end(), [](int x, int y){return x < y;})',
+  'sort(s.begin(), s.end())', 'sort(v.begin(), w.end())']) {
   test('reject before recording misleading writes for ' + call, async () => {
     const code = ['#include <bits/stdc++.h>', 'using namespace std;', 'int main() {',
-      'vector<int> v={3,2,1}; int a[3]={3,2,1};', call + ';', '}'].join('\n');
+      'vector<int> v={3,2,1}; vector<int> w; int a[3]={3,2,1}; string s="ba";', call + ';', '}'].join('\n');
     const job = await runJob({ code });
     assert.equal(job.status, 'unsupported', job.error);
-    assert.match(job.error, /std::sort\(\) at line 5/);
+    assert.match(job.error, /std::sort\(\).*at line 5/);
     assert.equal(job.trace, undefined);
   });
 }

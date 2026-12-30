@@ -106,12 +106,13 @@ export function sessionsRouter(secret, enqueue, notify) {
       if (!chunks.has(index)) {
         const chunk = await TraceChunk.findOne({
           sessionId: owner._id, generation: owner.__v, index,
-        }).select('events.step events.type events.kind events.reads.fromStep events.controlledBy').lean();
+        }).select('events.step events.type events.kind events.reads.fromStep events.reads.index ' +
+          'events.controlledBy events.oldValues events.value events.fromSteps').lean();
         chunks.set(index, new Map((chunk?.events ?? []).map(event => [event.step, event])));
       }
       return chunks.get(index).get(step);
     }
-    const result = await backwardSlice(getEvent, query.data.step, limits);
+    const result = await backwardSlice(getEvent, query.data.step, { ...limits, index: query.data.index });
     if (!result) return res.status(404).json({ error: 'Slice not found' });
     res.json(result);
   });

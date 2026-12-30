@@ -324,6 +324,31 @@ test('clicking a scalar uses its last write and slice rows jump without changing
   expect(fetch.mock.calls.at(-1)[0]).toBe('/api/sessions/one/slice?step=2');
 });
 
+test('a sort rewinds, selects a specific cell and explains moves and equal values', async () => {
+  const item = { frame: 1, declaration: 1, line: 1, type: 'write' };
+  await showTrace([
+    { ...item, step: 1, value: 9, index: 0, target: 'v[0]', size: 3, kind: 'vector' },
+    { ...item, step: 2, value: 2, index: 1, target: 'v[1]' },
+    { ...item, step: 3, value: 9, index: 2, target: 'v[2]' },
+    { ...item, step: 4, type: 'sort', direction: 'ascending', target: 'v', line: 2,
+      oldValues: [9, 2, 9], value: [2, 9, 9], fromSteps: [1, 2, 3] },
+  ]);
+  click('Last');
+  expect(detail('Value')).toContain('[9, 2, 9] → [2, 9, 9]');
+  expect(screen.getByRole('button', { name: /Explain v\[0\].*value 2/ }).dataset.access).toBe('Read and written');
+  click('Back');
+  expect(screen.getByRole('button', { name: /Explain v\[0\].*value 9/ })).toBeTruthy();
+  click('Next');
+  reply({ steps: [2, 4], sorts: { 4: [{ before: [1], after: [0] }] }, edges: [], missing: [] });
+  click(/Explain v\[0\]/);
+  await screen.findByText(/Moved from v\[1\]/);
+  expect(fetch.mock.calls.at(-1)[0]).toBe('/api/sessions/one/slice?step=4&index=0');
+  reply({ steps: [1, 3, 4], sorts: { 4: [{ before: [0, 2], after: [1] }] }, edges: [], missing: [] });
+  click(/Explain v\[1\]/);
+  await screen.findByText(/Possible sources include v\[0\], v\[2\]/);
+  expect(fetch.mock.calls.at(-1)[0]).toBe('/api/sessions/one/slice?step=4&index=1');
+});
+
 test('array selection respects the index, missing writes, partial slices and retries', async () => {
   const item = { frame: 1, declaration: 2, line: 1, type: 'write', target: 'a[0]', index: 0 };
   await showTrace([

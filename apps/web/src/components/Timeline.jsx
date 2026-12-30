@@ -4,7 +4,13 @@ import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, TriangleAlert }
 
 function details(event) {
   const warning = event.warning ?? (event.type === 'warning' ? event.value : null);
-  let value = displayValue(event.value, event.kind);
+  let value;
+  if (event.type === 'sort') {
+    const preview = items => '[' + items.slice(0, 6).join(', ') + (items.length > 6 ? ', …' : '') + ']';
+    value = event.direction + ' · ' + preview(event.oldValues) + ' → ' + preview(event.value);
+    if (new Set(event.value).size < event.value.length)
+      value += ' · Equal values cannot be distinguished by original position.';
+  } else value = displayValue(event.value, event.kind);
   if (event.type === 'call' && event.args) {
     value = '(' + event.args.map(arg => arg.name + ' = ' + displayValue(arg.value, arg.kind)).join(', ') + ')';
   }

@@ -61,6 +61,7 @@ class Instrumenter {
     std::set<const VarDecl *> rowAliases;
     std::vector<std::pair<const VarDecl *, const VarDecl *>> forwarded;
     std::map<const VarDecl *, SourceLocation> resized;
+    std::map<const VarDecl *, SourceLocation> sorted;
 
     unsigned line(SourceLocation loc) const { return sm.getPresumedLoc(sm.getExpansionLoc(loc)).getLine(); }
 
@@ -377,6 +378,45 @@ class Instrumenter {
                  << arguments(inputs) << ", " << result << "); } ";
         }
         return code.str() + "}())";
+    }
+
+    std::string sortCode(const CallExpr *call) {
+        auto loc = call->getExprLoc();
+        auto invalid = [&] { reject(loc, "std::sort() requires a whole int or long long vector and default or greater comparator"); };
+        if (call->getNumArgs() < 2 || call->getNumArgs() > 3 ||
+            !sm.isInSystemHeader(call->getDirectCallee()->getLocation())) invalid();
+        auto endpoint = [&](unsigned i, std::string &method) -> const VarDecl * {
+            auto *arg = dyn_cast<CallExpr>(unwrap(call->getArg(i)));
+            auto *fn = arg ? arg->getDirectCallee() : nullptr;
+            if (!fn || !sm.isInSystemHeader(fn->getLocation())) invalid();
+            method = fn->getNameAsString();
+            const Expr *base = nullptr;
+            if (auto *member = dyn_cast<CXXMemberCallExpr>(arg); member && !arg->getNumArgs())
+                base = member->getImplicitObjectArgument();
+            else if (fn->isInStdNamespace() && arg->getNumArgs() == 1)
+                base = arg->getArg(0);
+            if (!base || !vectorInt(base->getType())) invalid();
+            return variable(base);
+        };
+        std::string start, end;
+        auto *v = endpoint(0, start);
+        bool reverse = start == "rbegin";
+        if (endpoint(1, end) != v || !sequences.count(v) ||
+            !(reverse ? end == "rend" : start == "begin" && end == "end")) invalid();
+        if (call->getNumArgs() == 3) {
+            auto *cmp = call->getArg(2)->IgnoreParenImpCasts();
+            auto *record = dyn_cast_or_null<ClassTemplateSpecializationDecl>(cmp->getType()->getAsCXXRecordDecl());
+            if (reverse || !record || !record->isInStdNamespace() || record->getName() != "greater" ||
+                !isa<CXXTemporaryObjectExpr, CXXFunctionalCastExpr, InitListExpr>(cmp) ||
+                cmp->HasSideEffects(ctx)) invalid();
+            auto type = record->getTemplateArgs()[0].getAsType();
+            auto *vec = cast<ClassTemplateSpecializationDecl>(v->getType().getNonReferenceType()->getAsCXXRecordDecl());
+            if (!type->isVoidType() && !ctx.hasSameType(type, vec->getTemplateArgs()[0].getAsType())) invalid();
+        }
+        sorted.emplace(v, loc);
+        return "bugnaryLog.sortVector(" + std::to_string(line(loc)) + ", " + ref(v) + ", " +
+               v->getNameAsString() + (reverse || call->getNumArgs() == 3 ? ", true" : ", false") +
+               ", [&]{ " + source(call) + "; })";
     }
 
     std::string swapCode(const CallExpr *call) {
@@ -1286,7 +1326,8 @@ class Instrumenter {
             auto *fn = call->getDirectCallee();
             bool swap = fn && fn->isInStdNamespace() && fn->getNameAsString() == "swap" &&
                         call->getNumArgs() == 2 && !isa<CXXMemberCallExpr>(call);
-            auto code = swap ? swapCode(call) : invoke(call, reads);
+            bool sort = fn && fn->isInStdNamespace() && fn->getNameAsString() == "sort";
+            auto code = sort ? sortCode(call) : swap ? swapCode(call) : invoke(call, reads);
             if (editor.ReplaceText(call->getSourceRange(), code)) reject(loc, "call");
         } else if (auto *loop = dyn_cast<CXXForRangeStmt>(stmt)) {
             rangeLoop(loop);
@@ -1514,6 +1555,8 @@ public:
             for (auto [from, to] : forwarded)
                 if (rowAliases.count(from) && rowAliases.insert(to).second) changed = true;
         } while (changed);
+        for (auto [v, loc] : sorted)
+            if (rowAliases.count(v)) reject(loc, "std::sort() on matrix row");
         for (auto [v, loc] : resized)
             if (rowAliases.count(v)) reject(loc, "matrix row resize");
         for (const auto &[token, text] : insertions)

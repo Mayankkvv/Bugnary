@@ -618,7 +618,9 @@ go to step 7 and select `sum`. The slice includes steps 1, 3, 4, 5 and 7.
 Step 4 supplies `i = 0` to the check at step 5. That check, `i < 1`, allowed
 the addition at step 7. The later failed check is outside this write's history.
 
-The API accepts a single positive `step` up to 20,000. Invalid queries return
+The API accepts a single positive `step` up to 20,000. When starting at a
+sort, include the zero-based destination cell as well, for example
+`GET /api/sessions/:id/slice?step=26&index=1`. Invalid queries return
 400. An absent write, unpublished trace or another user's session returns
 404. The service reads chunks from the owner's published attempt as needed.
 Each step appears once in ascending order. Each edge has `from`, `to` and
@@ -803,10 +805,54 @@ and 34 to step 1 on line 7. Change `START` from 1 to 0 and submit again.
 | Stream setup | Standalone `ios::sync_with_stdio(false)`, `ios_base::sync_with_stdio(0)`, `cin.tie(nullptr)` and `cin.tie(0)` keep their original calls. Arguments with side effects are rejected. |
 | `typedef` and `using` | File and block aliases for supported scalar, string and vector types. |
 | Global constants | Const `int` and `long long` before main with constant numeric initializers, including simple arithmetic on earlier constants. Traced once in the main frame. Mutable globals and conditional initializers are rejected. |
-| `std::sort` | Unsupported for arrays, vector iterators, reverse iterators and comparators. The tracer reports the call line because it cannot attribute the element moves. |
+| `std::sort` | Whole `vector<int>` or `vector<long long>` in ascending or descending order. See below for the accepted forms. |
 
 Run `node --test tests/check_step42.mjs` after rebuilding the sandbox.
 It checks output against the original programs, dependencies and rejection lines.
+
+### Tracing a whole-vector sort
+
+Use one of these standalone C++17 calls on a named vector or a vector
+reference. Use the algorithm header or `bits/stdc++.h`.
+
+```cpp
+std::sort(v.begin(), v.end());
+std::sort(v.begin(), v.end(), std::greater<>());
+std::sort(v.rbegin(), v.rend());
+```
+
+The matching typed `std::greater<int>()` or `std::greater<long long>()` also
+works. Partial or mixed ranges, arrays, strings, matrix rows, custom
+comparators and reverse iterators combined with a comparator are rejected
+with the original source line.
+
+The real call runs once. One `sort` event records the direction, `oldValues`,
+the resulting array in `value` and the prior write step at each original
+position in `fromSteps`. Large integers remain decimal strings. The size
+history stays unchanged. The timeline previews both orders. Step back to
+inspect the old cells and their write history.
+
+Click a sorted cell to follow its value through the sort. The slice groups
+matching positions in `sorts[step]` with `before` and `after` indices. Equal
+values cannot be distinguished. All possible sources are considered under
+the slice limits. These links explain value origins, not internal comparisons.
+Sort snapshots have a combined 4 MiB budget per trace to bound storage.
+If the next snapshot would exceed it, logging stops and the trace is marked
+truncated. Execution continues under the sandbox limits.
+
+Try [sort_bug.cpp](tests/samples/sort_bug.cpp) with this input.
+
+```text
+2
+9 4 5
+6 1 8
+```
+
+The minimum scores are 4 and 1. The program prints 5 and 6. At step 29,
+click `answer`. Step 26 moved the 6 from `scores[0]` to `scores[1]`.
+Step 27 selected index 1 on line 12. Change that index to 0.
+Run `node --test --test-concurrency=1 tests/check_step42.mjs tests/check_step43.mjs`
+with the rebuilt sandbox to check supported and rejected cases.
 
 ## Debug a Solution method through the API
 
@@ -859,7 +905,7 @@ rewriter can instrument.
 | Area | Supported by the tracer | Outside the current subset |
 | --- | --- | --- |
 | Program | One C++17 file with parameterless `main` or a `Solution` entry method, nested blocks, basic `cin` and `cout`, limited global constants for `main` as above | Other global and static storage, general preprocessor directives, arbitrary headers and library calls |
-| Integers | Local `int` and `long long`, including const values, checked arithmetic, comparisons, scalar `+=` and `-=`, binary `min` and `max`, `abs` and `swap` | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments, nested assignments and `std::sort` |
+| Integers | Local `int` and `long long`, including const values, checked arithmetic, comparisons, scalar `+=` and `-=`, binary `min` and `max`, `abs`, `swap` and whole-vector `std::sort` as above | Other integer widths and unsigned declarations, general bitwise and shift expressions, other scalar compound assignments and nested assignments |
 | Characters and strings | `char` and `std::string` values, mutable and const references, indexed bytes, input, concatenation, comparison and range loops | C-style character buffers, wide strings and other string methods such as `substr`, `find` and `erase` |
 | Booleans | Local `bool`, input, assignments, logical expressions, conditions, by-value parameters and results | Boolean compound assignments, `bool[]`, `vector<bool>` and free-function Boolean references |
 | Arrays | Fixed-size 1D and 2D `int` arrays, indexed reads, writes and compound updates | Other element types, variable-length arrays, higher dimensions, array parameters, incrementing an index inside an array subscript |

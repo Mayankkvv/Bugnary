@@ -207,6 +207,29 @@ test('slice validates a positive step, owner and published generation across chu
   await get('?step=251').expect(404);
 });
 
+test('sort slices select a cell across chunks, validate the index and respect ownership', async () => {
+  const session = await Session.create({ ...submission, userId: owner.id, status: 'done' });
+  const data = { sessionId: session.id, generation: 0 };
+  await TraceChunk.create([
+    { ...data, index: 0, events: [1, 2, 3].map(step => ({ step, type: 'write' })) },
+    { ...data, index: 1, events: [
+      { step: 251, type: 'sort', oldValues: [7, 2, 7], value: [2, 7, 7], fromSteps: [1, 2, 3] },
+      { step: 252, type: 'write', reads: [{ fromStep: 251, index: 2 }] },
+    ] },
+  ]);
+  const path = '/api/sessions/' + session.id + '/slice?step=';
+  const get = (query, user = owner) => api.get(path + query).set('Authorization', user.auth);
+  await get('251&index=0', other).expect(404);
+  await get('251&index=-1').expect(400);
+  await get('251&index=3').expect(404);
+  await get('251').expect(404);
+  const unique = await get('251&index=0').expect(200);
+  expect(unique.body.steps).toEqual([2, 251]);
+  const ties = await get('252').expect(200);
+  expect(ties.body.steps).toEqual([1, 3, 251, 252]);
+  expect(ties.body.sorts[251]).toEqual([{ before: [0, 2], after: [2] }]);
+});
+
 const stressPath = '/api/stress-tests';
 const stress = { code: 'solution', brute: 'reference', generator: 'generator', size: 5 };
 const postStress = (body, user = owner) => api.post(stressPath).set('Authorization', user.auth).send(body);

@@ -390,18 +390,20 @@ void printAnswer(const Value &value) {
     }
 }
 
+void Runtime::truncateTrace() {
+    if (overflow) return;
+    file.seekp(-2, std::ios::end);
+    file << ",\"truncated\":true}\n";
+    file.flush();
+    overflow = true;
+}
+
 Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
                    const Value &value, const std::vector<Dependency> &reads,
                    Step controlledBy, const char *type, const Ref *identity,
-                   std::initializer_list<Argument> args) {
-    if (count == eventLimit) {
-        if (!overflow) {
-            // Replace the final "}\n" only when a real event is dropped.
-            file.seekp(-2, std::ios::end);
-            file << ",\"truncated\":true}\n";
-            file.flush();
-            overflow = true;
-        }
+                   std::initializer_list<Argument> args, const SortSnapshot *sort) {
+    if (overflow || count == eventLimit) {
+        truncateTrace();
         return 0;
     }
 
@@ -425,6 +427,16 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
         {"reads", std::move(dependencies)},
         {"controlledBy", controlledBy ? json::Value(controlledBy) : json::Value(nullptr)}
     };
+    if (sort) {
+        json::Array before, after, sources;
+        for (const auto &v : sort->before) before.emplace_back(jsonValue(v));
+        for (const auto &v : sort->after) after.emplace_back(jsonValue(v));
+        for (auto step : sort->sources) sources.emplace_back(step ? json::Value(step) : json::Value(nullptr));
+        event["oldValues"] = std::move(before);
+        event["value"] = std::move(after);
+        event["fromSteps"] = std::move(sources);
+        event["direction"] = sort->descending ? "descending" : "ascending";
+    }
     if (!parents.empty()) event["parentFrame"] = parents.back();
     if (std::holds_alternative<char>(value)) event["kind"] = "char";
     if (std::string_view(type) == "return" && std::holds_alternative<std::string>(value))
@@ -466,6 +478,11 @@ Step Runtime::emit(unsigned line, unsigned frame, const std::string &target,
     if (std::string_view(type) == "declare") event["value"] = nullptr;
     std::string encoded;
     llvm::raw_string_ostream(encoded) << json::Value(std::move(event));
+    // Repeated large snapshots must not exhaust the trace file or BSON chunk.
+    if (sort && (sortBytes += encoded.size()) > 4 * 1024 * 1024) {
+        truncateTrace();
+        return 0;
+    }
     file << encoded << '\n';
     count = step;
     return step;

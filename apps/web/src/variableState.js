@@ -23,6 +23,24 @@ export function variableState(events, index) {
       }
       continue;
     }
+    if (e.type === 'sort') {
+      const variable = variables.get(identity(e));
+      if (!variable || !Array.isArray(e.value) || variable.size !== e.value.length) {
+        incomplete = true;
+        continue;
+      }
+      variable.lastSort = e.step;
+      e.value.forEach((value, cell) => {
+        variable.values.set(cell, value);
+        variable.lastWrites.set(cell, e.step);
+        if (i === index) {
+          variable.reads.add(cell);
+          variable.writes.add(cell);
+        }
+      });
+      if (i === index) variable.sort = e;
+      continue;
+    }
     if (e.type !== 'write' && e.type !== 'declare') continue;
     const key = identity(e);
     if (!key) {

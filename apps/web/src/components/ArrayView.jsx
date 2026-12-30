@@ -12,7 +12,7 @@ export function Value({ variable, index, inspect }) {
   const value = displayValue(variable.values.get(index), variable.kind === 'string' ? 'char' : variable.kind);
   return <button type="button" className="cell-value" data-access={label} title={label}
     aria-label={'Explain ' + target + ' at line ' + variable.line + ', value ' + value}
-    onClick={() => inspect({ target, step })}>
+    onClick={() => inspect({ target, step, cell: step && step === variable.lastSort ? index : undefined })}>
     {value}
     {label && <span className="sr-only"> {label}</span>}
   </button>;
@@ -23,7 +23,7 @@ const pageSize = 12;
 
 export default function ArrayView({ variable, inspect }) {
   const { size, name, reads, writes } = variable;
-  const accessed = [...new Set([...writes, ...reads])].filter(i => i >= 0 && i < size);
+  const accessed = variable.sort ? [] : [...new Set([...writes, ...reads])].filter(i => i >= 0 && i < size);
   const focus = accessed[0] ?? (variable.sizeWritten && size ? size - 1 : 0);
   const [page, setPage] = useState(() => Math.floor(focus / pageSize));
   const first = page * pageSize;
@@ -46,6 +46,7 @@ export default function ArrayView({ variable, inspect }) {
         const i = first + offset;
         return <div key={i} aria-label={name + '[' + i + ']'}>
           <small>[{i}]</small>
+          {variable.sort && <small>was {variable.sort.oldValues[i]}</small>}
           <Value variable={variable} index={i} inspect={inspect} />
         </div>;
       })}

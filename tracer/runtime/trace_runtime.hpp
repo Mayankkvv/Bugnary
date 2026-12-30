@@ -235,6 +235,31 @@ public:
     Place<T> place(T &item, Ref ref, std::initializer_list<Ref> indices) {
         return {item, ref, dependencies(indices)};
     }
+    struct SortSnapshot {
+        bool descending;
+        std::vector<Value> before, after;
+        std::vector<Step> sources;
+    };
+
+    template<class T, class Operation>
+    void sortVector(unsigned line, Ref owner, std::vector<T> &items, bool descending, Operation operation) {
+        if (overflow || count == eventLimit) {
+            operation();
+            truncateTrace();
+            return;
+        }
+        SortSnapshot snapshot{descending};
+        snapshot.before.assign(items.begin(), items.end());
+        for (std::size_t i = 0; i < items.size(); ++i)
+            snapshot.sources.push_back(dependency(owner.element(i)).from);
+        operation();
+        snapshot.after.assign(items.begin(), items.end());
+        auto step = emit(line, owner.frame, owner.label(), nullptr, {}, 0, "sort", &owner, {}, &snapshot);
+        if (step)
+            for (std::size_t i = 0; i < items.size(); ++i)
+                lastWrite[owner.element(i).key()] = step;
+    }
+
     template<class T>
     void exchange(unsigned line, Place<T> a, Place<T> b) {
         // Snapshot both sources before either write, including swap(x,x).
@@ -533,7 +558,9 @@ private:
     Step emit(unsigned line, unsigned frame, const std::string &target,
               const Value &value, const std::vector<Dependency> &reads,
               Step controlledBy, const char *type, const Ref *identity = nullptr,
-              std::initializer_list<Argument> args = {});
+              std::initializer_list<Argument> args = {}, const SortSnapshot *sort = nullptr);
+    void truncateTrace();
+    std::size_t sortBytes = 0;
     [[noreturn]] void stop(unsigned line, const Ref &ref, const char *warning);
 
     std::ofstream file;
